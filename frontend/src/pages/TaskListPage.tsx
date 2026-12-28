@@ -3,10 +3,11 @@ import { Link } from "react-router";
 import { api } from "../api";
 import Icon from "../components/Icon";
 import FilterBar from "../components/FilterBar";
+import TaskBoard from "../components/TaskBoard";
 import TaskRow from "../components/TaskRow";
-import { filterTree, isFiltering, NO_FILTERS, type Filters } from "../filters";
-import { countByStatus } from "../taskRules";
-import type { Developer, Skill, Task, TaskChanges } from "../types";
+import { filterTree, flattenTasks, isFiltering, matches, NO_FILTERS, type Filters } from "../filters";
+import { countByStatus, withStatus } from "../taskRules";
+import type { Developer, Skill, Status, Task, TaskChanges } from "../types";
 
 export default function TaskListPage() {
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -15,6 +16,7 @@ export default function TaskListPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [view, setView] = useState<"list" | "board">("list");
 
   // Load tasks and developers once, when the page opens.
   useEffect(() => {
@@ -44,9 +46,20 @@ export default function TaskListPage() {
     }
   }
 
+  /**
+   * Moves a board card straight away, then saves. If the backend refuses (for example a parent
+   * whose subtasks aren't Done), the card snaps back and the reason is shown.
+   */
+  async function move(taskId: number, status: Status) {
+    const before = tasks;
+    setTasks(withStatus(tasks, taskId, status));
+    if (!(await update(taskId, { status }))) setTasks(before);
+  }
+
   const counts = countByStatus(tasks);
   const filtering = isFiltering(filters);
   const visible = filterTree(tasks, filters);
+  const cards = flattenTasks(tasks).filter((card) => matches(card.task, filters));
   const stats = [
     { label: "All tasks", value: counts.all, tone: "all" },
     { label: "To-do", value: counts["To-do"], tone: "todo" },
@@ -109,15 +122,25 @@ export default function TaskListPage() {
         </div>
       ) : (
         <>
-          <FilterBar
-            filters={filters}
-            onChange={setFilters}
-            skills={skills}
-            developers={developers}
-            shown={visible.matched.size}
-            total={counts.all}
-          />
-          {visible.tasks.length === 0 ? (
+          <div className="toolbar">
+            <div className="view-switch" role="group" aria-label="View">
+              <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")}>
+                <Icon name="list" size={15} /> List
+              </button>
+              <button type="button" aria-pressed={view === "board"} onClick={() => setView("board")}>
+                <Icon name="board" size={15} /> Board
+              </button>
+            </div>
+            <FilterBar
+              filters={filters}
+              onChange={setFilters}
+              skills={skills}
+              developers={developers}
+              shown={visible.matched.size}
+              total={counts.all}
+            />
+          </div>
+          {(view === "board" ? cards.length : visible.tasks.length) === 0 ? (
             <div className="empty">
               <p>No tasks match these filters.</p>
               <button
@@ -128,6 +151,8 @@ export default function TaskListPage() {
                 Clear filters
               </button>
             </div>
+          ) : view === "board" ? (
+            <TaskBoard cards={cards} onMove={move} />
           ) : (
             <div className="table" role="table" aria-label="Tasks">
               <div className="task-row table-head" role="row">
@@ -151,7 +176,11 @@ export default function TaskListPage() {
           )}
         </>
       )}
-      <p className="footnote">The assignee menu only lists developers who have every required skill.</p>
+      <p className="footnote">
+        {view === "board"
+          ? "Drag a card to another column, or use the menu on the card. Subtasks appear as their own cards."
+          : "The assignee menu only lists developers who have every required skill."}
+      </p>
     </>
   );
 }

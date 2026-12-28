@@ -31,3 +31,12 @@ export function countByStatus(tasks: Task[]): Record<string, number> {
   tasks.forEach(visit);
   return counts;
 }
+
+/** A copy of the tree with one task's status changed, used to move a board card at once. */
+export function withStatus(tasks: Task[], taskId: number, status: Task["status"]): Task[] {
+  return tasks.map((task) =>
+    task.id === taskId
+      ? { ...task, status }
+      : { ...task, subtasks: withStatus(task.subtasks, taskId, status) },
+  );
+}

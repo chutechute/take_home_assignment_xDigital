@@ -1,6 +1,6 @@
 // Unit tests for the rules the task list uses to filter developers and count tasks.
 import { describe, expect, it } from "vitest";
-import { countByStatus, qualifiedDevelopers, subtaskProgress } from "./taskRules";
+import { countByStatus, qualifiedDevelopers, subtaskProgress, withStatus } from "./taskRules";
 import type { Developer, Skill, Task } from "./types";
 
 const FRONTEND: Skill = { id: 1, name: "Frontend" };
@@ -67,5 +67,14 @@ describe("countByStatus", () => {
 
   it("is all zeros for no tasks", () => {
     expect(countByStatus([])).toEqual({ all: 0, "To-do": 0, "In Progress": 0, Done: 0, unassigned: 0 });
+  });
+});
+
+describe("withStatus", () => {
+  it("changes one task's status at any depth and leaves the original alone", () => {
+    const tree = [task({ subtasks: [task({ id: 2 })] })];
+    const moved = withStatus(tree, 2, "Done");
+    expect(moved[0].subtasks[0].status).toBe("Done");
+    expect(tree[0].subtasks[0].status).toBe("To-do");
   });
 });

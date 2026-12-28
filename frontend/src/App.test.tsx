@@ -1,5 +1,5 @@
 // Component tests: fetch is replaced by a fake, so no backend is needed.
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -337,5 +337,70 @@ describe("Search and filters", () => {
     expect(screen.getByText("No tasks match these filters.")).toBeInTheDocument();
     await user.click(screen.getAllByRole("button", { name: "Clear filters" })[0]);
     expect(screen.getByText("Upload API")).toBeInTheDocument();
+  });
+});
+
+describe("Board view", () => {
+  async function openBoard() {
+    const user = userEvent.setup();
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Board" }));
+    return user;
+  }
+  const column = (name: string) => screen.getByRole("region", { name });
+
+  it("shows every task and subtask as a card in its status column", async () => {
+    await openBoard();
+    const todo = column("To-do");
+    expect(within(todo).getByRole("article", { name: "Profile page" })).toBeInTheDocument();
+    expect(within(todo).getByRole("article", { name: "Upload API" })).toHaveTextContent(
+      "Subtask of Profile page",
+    );
+    expect(within(column("Done")).getByText("Drop tasks here")).toBeInTheDocument();
+  });
+
+  it("moves a card with its menu and saves the new status", async () => {
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "PATCH") return json(tasks[0]);
+      if (url === "/api/tasks" && fetchMock.mock.calls.some(([, o]) => o?.method === "PATCH"))
+        return json([{ ...tasks[0], subtasks: [{ ...tasks[0].subtasks[0], status: "In Progress" }] }]);
+      return json(url === "/api/tasks" ? tasks : url === "/api/developers" ? developers : skills);
+    });
+    const user = await openBoard();
+    await user.selectOptions(screen.getByLabelText("Move Upload API"), "In Progress");
+    const patch = fetchMock.mock.calls.find(([, o]) => o?.method === "PATCH")!;
+    expect(patch[0]).toBe("/api/tasks/2");
+    expect(JSON.parse(patch[1].body)).toEqual({ status: "In Progress" });
+    expect(
+      await within(column("In Progress")).findByRole("article", { name: "Upload API" }),
+    ).toBeInTheDocument();
+  });
+
+  it("snaps a refused move back and shows the reason", async () => {
+    const reason = "This task cannot be marked as Done until all of its subtasks are Done.";
+    fetchMock.mockImplementation((url: string, options?: RequestInit) =>
+      options?.method === "PATCH"
+        ? json({ error: reason }, 422)
+        : json(url === "/api/tasks" ? tasks : url === "/api/developers" ? developers : skills),
+    );
+    await openBoard();
+    // Dragging onto the Done column, as a mouse user would.
+    const card = screen.getByRole("article", { name: "Profile page" });
+    const data = new Map<string, string>();
+    const dataTransfer = {
+      setData: (k: string, v: string) => data.set(k, v),
+      getData: (k: string) => data.get(k),
+    };
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.drop(column("Done"), { dataTransfer });
+    expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+    expect(within(column("To-do")).getByRole("article", { name: "Profile page" })).toBeInTheDocument();
+    expect(within(column("Done")).queryByRole("article")).not.toBeInTheDocument();
+  });
+
+  it("applies the filters to the board too", async () => {
+    const user = await openBoard();
+    await user.type(screen.getByLabelText("Search tasks"), "upload");
+    expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"))).toEqual(["Upload API"]);
   });
 });
