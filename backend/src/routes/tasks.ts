@@ -103,42 +103,59 @@ interface PreparedTask {
   subtasks: PreparedTask[];
 }
 
+/** Copies the input into PreparedTasks, keeping the skills the user picked. */
+function prepare(task: NewTaskInput): PreparedTask {
+  return {
+    title: task.title,
+    skillIds: task.skillIds ?? [],
+    skillsByAi: false,
+    subtasks: (task.subtasks ?? []).map(prepare),
+  };
+}
+
+function flatten(task: PreparedTask): PreparedTask[] {
+  return [task, ...task.subtasks.flatMap(flatten)];
+}
+
 /**
- * Part 5: fills in skillIds for every task in the tree that has none, by asking the LLM.
- * Calls run in parallel. If the LLM fails, the task is still created, just without skills.
+ * Part 5: fills in skillIds for every task in the tree that has none, with ONE LLM call
+ * for the whole tree. If the LLM fails, those tasks are still created, just without skills.
  */
 async function fillMissingSkills(
-  task: NewTaskInput,
+  input: NewTaskInput,
   skills: { id: number; name: string }[],
   classify: SkillClassifier | undefined,
   log: Logger,
 ): Promise<PreparedTask> {
-  let skillIds = task.skillIds ?? [];
-  let skillsByAi = false;
-  if (skillIds.length === 0) {
-    // Only the start of the title is logged, to keep log lines short.
-    const title = task.title.slice(0, 80);
-    if (!classify) {
-      log.warn({ title }, "LLM not configured: task saved without skills");
-    } else {
-      const started = Date.now();
-      try {
-        const names = await classify(
-          task.title,
-          skills.map((s) => s.name),
-        );
-        skillIds = skills.filter((s) => names.includes(s.name)).map((s) => s.id);
-        skillsByAi = skillIds.length > 0;
-        log.info({ title, skills: names, durationMs: Date.now() - started }, "LLM identified skills");
-      } catch (err) {
-        log.warn({ title, err, durationMs: Date.now() - started }, "LLM failed: task saved without skills");
-      }
-    }
+  const root = prepare(input);
+  const needSkills = flatten(root).filter((task) => task.skillIds.length === 0);
+  if (needSkills.length === 0) return root;
+
+  // Only the start of each title is logged, to keep log lines short.
+  const titles = needSkills.map((task) => task.title.slice(0, 80));
+  if (!classify) {
+    log.warn({ titles }, "LLM not configured: tasks saved without skills");
+    return root;
   }
-  const subtasks = await Promise.all(
-    (task.subtasks ?? []).map((sub) => fillMissingSkills(sub, skills, classify, log)),
-  );
-  return { title: task.title, skillIds, skillsByAi, subtasks };
+
+  const started = Date.now();
+  try {
+    const answers = await classify(
+      needSkills.map((task) => task.title),
+      skills.map((s) => s.name),
+    );
+    needSkills.forEach((task, i) => {
+      task.skillIds = skills.filter((s) => answers[i]?.includes(s.name)).map((s) => s.id);
+      task.skillsByAi = task.skillIds.length > 0;
+    });
+    log.info(
+      { tasks: titles.map((title, i) => ({ title, skills: answers[i] })), durationMs: Date.now() - started },
+      "LLM identified skills",
+    );
+  } catch (err) {
+    log.warn({ titles, err, durationMs: Date.now() - started }, "LLM failed: tasks saved without skills");
+  }
+  return root;
 }
 
 /** Inserts a task, its skills and (recursively) its subtasks. Returns the new id. */

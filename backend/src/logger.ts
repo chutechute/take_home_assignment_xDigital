@@ -7,17 +7,10 @@ import { pinoHttp } from "pino-http";
  * - LOG_LEVEL controls detail: debug, info (default), warn, error, or silent (used by tests).
  * - LOG_PRETTY=true prints readable coloured lines for local development.
  * - `redact` blanks out secrets if they are ever passed to the logger by mistake,
- *   so the Gemini API key and auth headers can't end up in the logs.
+ *   so the LLM API key and auth headers can't end up in the logs.
  */
 export const REDACT = {
-  paths: [
-    "apiKey",
-    "*.apiKey",
-    "GEMINI_API_KEY",
-    'req.headers["x-goog-api-key"]',
-    "req.headers.authorization",
-    "req.headers.cookie",
-  ],
+  paths: ["apiKey", "*.apiKey", "GROQ_API_KEY", "req.headers.authorization", "req.headers.cookie"],
   censor: "[REDACTED]",
 };
 

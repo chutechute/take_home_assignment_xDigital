@@ -10,12 +10,16 @@ const db = createPool(
   process.env.TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost:5432/taskapp_test",
 );
 
-// Fake LLM: "page" means Frontend, "API" means Backend.
-const fakeClassifier: SkillClassifier = async (title) => {
-  const skills: string[] = [];
-  if (/page/i.test(title)) skills.push("Frontend");
-  if (/api/i.test(title)) skills.push("Backend");
-  return skills;
+// Fake LLM: "page" means Frontend, "API" means Backend. It records each call.
+const llmCalls: string[][] = [];
+const fakeClassifier: SkillClassifier = async (titles) => {
+  llmCalls.push(titles);
+  return titles.map((title) => {
+    const skills: string[] = [];
+    if (/page/i.test(title)) skills.push("Frontend");
+    if (/api/i.test(title)) skills.push("Backend");
+    return skills;
+  });
 };
 const app = createApp(db, fakeClassifier);
 
@@ -31,6 +35,7 @@ beforeAll(async () => {
   await migrate(db);
 });
 beforeEach(async () => {
+  llmCalls.length = 0;
   await db.query("TRUNCATE tasks RESTART IDENTITY CASCADE");
 });
 afterAll(async () => {
@@ -102,6 +107,9 @@ describe("creating tasks", () => {
       parentId: task.subtasks[0].id,
       skills: [{ name: "Backend" }],
     });
+
+    // One LLM call for the whole tree, with only the tasks that had no skills.
+    expect(llmCalls).toEqual([["Profile page", "Upload API"]]);
 
     const list = await request(app).get("/api/tasks");
     expect(list.body).toHaveLength(1); // only the top-level task; subtasks are nested

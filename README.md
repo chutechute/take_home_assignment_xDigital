@@ -1,11 +1,11 @@
 # Task Assignment App
 
-A full-stack app for creating tasks (with nested subtasks), assigning them to developers who have the right skills, and tracking their status. Skills that the user doesn't pick are identified automatically by an LLM (Google Gemini).
+A full-stack app for creating tasks (with nested subtasks), assigning them to developers who have the right skills, and tracking their status. Skills that the user doesn't pick are identified automatically by an LLM (on Groq).
 
 - **Frontend:** React 19 + TypeScript, built with Vite, served by nginx
 - **Backend:** Node.js + Express 5 + TypeScript
 - **Database:** PostgreSQL 17
-- **LLM:** Google Gemini API (structured JSON output)
+- **LLM:** `openai/gpt-oss-20b` on the Groq API (strict structured JSON output)
 - **Runs with:** Docker Compose
 
 ---
@@ -17,7 +17,7 @@ You need Docker Desktop (or Docker Engine with the Compose plugin).
 ```bash
 git clone <this-repo-url>
 cd <repo-folder>
-cp .env.example .env          # then put your Gemini API key in .env
+cp .env.example .env          # then put your Groq API key in .env
 docker compose up --build
 ```
 
@@ -33,16 +33,16 @@ The backend creates the tables and seeds the developers and skills on start-up, 
 
 ### Configuration
 
-| Variable         | Where                | Default                                               | Purpose                                                              |
-| ---------------- | -------------------- | ----------------------------------------------------- | -------------------------------------------------------------------- |
-| `GEMINI_API_KEY` | `.env`               | (empty)                                               | Gemini API key. Free at https://aistudio.google.com/apikey           |
-| `GEMINI_MODEL`   | `.env`               | `gemini-2.5-flash`                                    | Which Gemini model to use                                            |
-| `DATABASE_URL`   | backend env          | `postgres://postgres:postgres@localhost:5432/taskapp` | PostgreSQL connection string                                         |
-| `PORT`           | backend env          | `8000`                                                | API port                                                             |
-| `LOG_LEVEL`      | `.env` / backend env | `info`                                                | `debug`, `info`, `warn`, `error` or `silent`                         |
-| `LOG_PRETTY`     | backend env          | (off)                                                 | `true` prints readable log lines instead of JSON (local development) |
+| Variable       | Where                | Default                                               | Purpose                                                              |
+| -------------- | -------------------- | ----------------------------------------------------- | -------------------------------------------------------------------- |
+| `GROQ_API_KEY` | `.env`               | (empty)                                               | Groq API key. Free at https://console.groq.com/keys                  |
+| `GROQ_MODEL`   | `.env`               | `openai/gpt-oss-20b`                                  | Which Groq model to use (must support strict structured outputs)     |
+| `DATABASE_URL` | backend env          | `postgres://postgres:postgres@localhost:5432/taskapp` | PostgreSQL connection string                                         |
+| `PORT`         | backend env          | `8000`                                                | API port                                                             |
+| `LOG_LEVEL`    | `.env` / backend env | `info`                                                | `debug`, `info`, `warn`, `error` or `silent`                         |
+| `LOG_PRETTY`   | backend env          | (off)                                                 | `true` prints readable log lines instead of JSON (local development) |
 
-Without `GEMINI_API_KEY` the app still works; tasks created without skills simply stay without skills (a warning is logged at start-up).
+Without `GROQ_API_KEY` the app still works; tasks created without skills simply stay without skills (a warning is logged at start-up).
 
 ## Running without Docker (for development)
 
@@ -55,7 +55,7 @@ createdb taskapp
 # 2. Backend (http://localhost:8000)
 cd backend
 npm install
-GEMINI_API_KEY=your-key npm run dev
+GROQ_API_KEY=your-key npm run dev
 
 # 3. Frontend (http://localhost:3000, proxies /api to the backend)
 cd frontend
@@ -77,7 +77,7 @@ npm run lint && npm run format:check && npm run typecheck
 cd frontend && npm test
 ```
 
-- **Backend (25 tests):** integration tests call the real Express app with `supertest` against a real PostgreSQL database, with a fake LLM so they are fast and predictable. They cover reading skills and developers, creating nested tasks, LLM skill identification (including when the LLM fails), the assignment skill check, and the subtask "Done" rule. Unit tests check the Gemini request and response parsing with `fetch` mocked, and that logs never contain secrets.
+- **Backend (26 tests):** integration tests call the real Express app with `supertest` against a real PostgreSQL database, with a fake LLM so they are fast and predictable. They cover reading skills and developers, creating nested tasks, LLM skill identification (including when the LLM fails), the assignment skill check, and the subtask "Done" rule. Unit tests check the Groq request and response parsing with `fetch` mocked, and that logs never contain secrets.
 - **Frontend (8 tests):** React Testing Library tests for listing tasks and subtasks, filtering assignees by skill, disabling "Done", showing API errors, the AI badge, collapsing subtasks, switching pages without a reload, and creating a task with nested subtasks.
 
 ---
@@ -96,7 +96,7 @@ cd frontend && npm test
         Express API (backend container, :8000)
           ├── validates input (zod)
           ├── enforces the business rules
-          ├── calls Gemini for missing skills ───────► Gemini API
+          ├── calls the LLM for missing skills ──────► Groq API
           └── SQL via node-postgres
                     │
                     ▼
@@ -136,28 +136,38 @@ created_at
 
 ### LLM skill identification (Part 5)
 
-When a task or subtask is created without skills, the backend asks Gemini which skills it needs (`backend/src/llm.ts`):
+When tasks or subtasks are created without skills, the backend asks an LLM which skills they need (`backend/src/llm.ts`).
+
+**Why Groq and `openai/gpt-oss-20b`:**
+
+- **Speed:** Groq runs models on its own LPU hardware and is one of the fastest hosted inference APIs, so creating a task doesn't feel slow. `gpt-oss-20b` is the smaller, faster of Groq's models that support strict structured output, and classifying a title into two skills doesn't need a bigger model.
+- **Reliable output:** it supports **strict structured outputs** (`response_format` with `json_schema` and `strict: true`), so the answer always matches our schema.
+- **Free to try:** Groq has a free plan (no credit card), which suits a demo. Its limits are low (for this model about 10 requests a minute and 100 a day, see https://console.groq.com/docs/rate-limits), which is why the app makes only one call per create request (below).
+- **Standard API:** it is OpenAI-compatible, so it's one `fetch` call with no SDK, and the model can be changed with `GROQ_MODEL`.
+
+How it works:
 
 - The prompt lists the skills that exist in the database and gives the three examples from the brief (few-shot prompting).
-- **Structured output:** the request sets `responseMimeType: "application/json"` and a `responseSchema` that only allows an array of those skill names, so the answer can be parsed reliably instead of reading free text. The backend still filters the answer against the known skills.
-- `temperature: 0` for consistent answers, and a 15-second timeout.
-- All the LLM calls for one task tree run **in parallel**, and **before** the database transaction opens, so a slow LLM never holds a database connection.
-- **If the LLM fails** (no key, network error, quota), the task is still created, without skills, and the error is logged. Creating a task matters more than auto-tagging it.
+- **One call per request:** all the titles in a task tree that need skills go in a single request, numbered with `<task id="...">` tags, and the answer has one entry per id. A task with five subtasks costs one call, not six: faster, and far within the rate limits.
+- **Structured output:** the JSON schema only allows `{ "tasks": [{ "id": 1, "skills": ["Frontend"] }] }` with skills from the database (`enum`), in strict mode. The backend still checks the answer (`parseResponse()`).
+- `temperature: 0` for consistent answers, `reasoning_effort: "low"` (gpt-oss is a reasoning model; this is an easy task, so it keeps answers fast), and a 15-second timeout.
+- The call happens **before** the database transaction opens, so a slow LLM never holds a database connection.
+- **If the LLM fails** (no key, network error, rate limit), the tasks are still created, without skills, and the error is logged. Creating a task matters more than auto-tagging it.
 - The classifier is passed into `createApp()`, so tests use a fake one and another provider could be swapped in by writing one function.
 
 ### LLM guardrails
 
 The LLM's answer affects data, so its role is kept small and checked:
 
-| Risk                                                               | Guardrail                                                                                                                                                                                                                                                                            | Where                       |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- |
-| The LLM makes a decision it shouldn't                              | It only **suggests skills**. Assigning a developer is always a person's choice, checked by code against the skills.                                                                                                                                                                  | `routes/tasks.ts`           |
-| The answer is malformed or invented                                | **Structured output**: the response schema only allows an array of the skill names in the database (`enum`), and `parseSkillList()` filters it again.                                                                                                                                | `llm.ts`                    |
-| Prompt injection in a task title (e.g. "ignore your instructions") | Instructions go in Gemini's **system instruction**; the title goes in the user message inside `<task_title>` tags, with `<` `>` removed so it can't close the tag, and the model is told to treat it as data. Even if it were fooled, the enum means it can only pick a wrong skill. | `llm.ts`                    |
-| Cost / abuse                                                       | Titles are capped at 500 characters, one request can create at most 50 tasks, and request bodies at 100 KB.                                                                                                                                                                          | `routes/tasks.ts`, `app.ts` |
-| The LLM is slow or down                                            | 15-second timeout; on any failure the task is still saved, without skills, and a warning is logged.                                                                                                                                                                                  | `llm.ts`, `routes/tasks.ts` |
-| People can't tell what the AI did                                  | Each task stores `skills_by_ai`, returned as `skillsByAi`, so the UI can mark AI-identified skills. Skills a user picks are never changed by the LLM.                                                                                                                                | `schema.ts`                 |
-| The API key leaks                                                  | It's only read from the environment, never sent to the browser or logged (see Logging).                                                                                                                                                                                              | `server.ts`, `logger.ts`    |
+| Risk                                                               | Guardrail                                                                                                                                                                                                                                                               | Where                       |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| The LLM makes a decision it shouldn't                              | It only **suggests skills**. Assigning a developer is always a person's choice, checked by code against the skills.                                                                                                                                                     | `routes/tasks.ts`           |
+| The answer is malformed or invented                                | **Structured output**: the strict JSON schema only allows skill names from the database (`enum`), and `parseResponse()` checks the answer again.                                                                                                                        | `llm.ts`                    |
+| Prompt injection in a task title (e.g. "ignore your instructions") | Instructions go in the **system message**; titles go in the user message inside `<task>` tags, with `<` `>` removed so a title can't close its tag, and the model is told to treat them as data. Even if it were fooled, the enum means it can only pick a wrong skill. | `llm.ts`                    |
+| Cost / abuse / rate limits                                         | One LLM call per create request, titles capped at 500 characters, at most 50 tasks per request, and request bodies at 100 KB.                                                                                                                                           | `routes/tasks.ts`, `app.ts` |
+| The LLM is slow or down                                            | 15-second timeout; on any failure (including a rate limit) the tasks are still saved, without skills, and a warning is logged.                                                                                                                                          | `llm.ts`, `routes/tasks.ts` |
+| People can't tell what the AI did                                  | Each task stores `skills_by_ai`, returned as `skillsByAi`, so the UI can mark AI-identified skills. Skills a user picks are never changed by the LLM.                                                                                                                   | `schema.ts`                 |
+| The API key leaks                                                  | It's only read from the environment, never sent to the browser or logged (see Logging).                                                                                                                                                                                 | `server.ts`, `logger.ts`    |
 
 ## Logging
 
@@ -168,7 +178,7 @@ The backend writes **structured JSON logs** with [pino](https://getpino.io), one
 - **LLM calls:** each one is logged with the task title (first 80 characters), the skills returned and how long it took; failures are logged as warnings with the error.
 - **Business events:** tasks created (id and how many) and updated (what changed). Rejected requests are logged with the reason, e.g. `Alice does not have the required skill(s): Backend`.
 - **Errors:** unexpected errors are logged with their stack trace; the client only gets `Internal server error`. Start-up failures (e.g. the database is unreachable) and unhandled promise rejections are logged before the process exits.
-- **No secrets:** the Gemini key is never passed to the logger (start-up only logs whether it is set and which model), and pino's `redact` option blanks `apiKey`, `x-goog-api-key`, `authorization` and cookie fields if they ever are. A test checks this.
+- **No secrets:** the Groq key is never passed to the logger (start-up only logs whether it is set and which model), and pino's `redact` option blanks `apiKey`, `GROQ_API_KEY`, `authorization` and cookie fields if they ever are. A test checks this.
 
 ---
 
@@ -270,7 +280,7 @@ Each item below can be seen in the code.
 - **Consistent errors:** one error handler returns `{ "error": "..." }` with meaningful status codes (400, 404, 422, 500) and never leaks internal details.
 - **Observability:** structured logs with request ids (see Logging).
 - **Resilience:** LLM timeout and fallback, database health checks in Docker Compose, the frontend waits for a healthy backend, and graceful shutdown on `SIGTERM`.
-- **Automated tests:** 25 backend and 8 frontend tests (integration, unit and component).
+- **Automated tests:** 26 backend and 8 frontend tests (integration, unit and component).
 - **Code quality tooling:** oxlint for linting, Prettier for formatting (`.editorconfig` too), and `tsc` for type checks, with `npm run lint`, `format:check` and `typecheck` scripts.
 - **Continuous integration:** `.github/workflows/ci.yml` runs lint, format check, type check and tests (with a PostgreSQL service) on every push and pull request.
 - **Small, reproducible containers:** multi-stage Docker builds, `npm ci` from lock files, dependency install cached before the code is copied.
@@ -292,7 +302,7 @@ Each item below can be seen in the code.
 | **react-router**                              | Client-side routing between the two pages of the SPA.                                                                                                                                    |
 | **@testing-library/react, user-event, jsdom** | Test components the way a user uses them (by label, role and text).                                                                                                                      |
 | **nginx**                                     | Serves the static frontend build and proxies `/api` to the backend, in a small image.                                                                                                    |
-| **Gemini API via `fetch`**                    | One REST call, so no SDK dependency is needed. Gemini has a free tier and supports structured JSON output.                                                                               |
+| **Groq API via `fetch`**                      | One OpenAI-compatible REST call, so no SDK dependency is needed. Chosen for speed and strict structured output (see LLM skill identification).                                           |
 
 No CSS framework is used; the styling is one small CSS file.
 
@@ -322,7 +332,7 @@ backend/
     app.ts               builds the Express app (used by server and tests)
     errors.ts            HttpError and the JSON error handler
     logger.ts            structured logging, request ids, secret redaction
-    llm.ts               Gemini skill classifier
+    llm.ts               Groq skill classifier (one call per request)
     db/pool.ts, schema.ts  connection pool, schema and seed data
     routes/tasks.ts, developers.ts, skills.ts
   tests/                 api.test.ts (integration), llm.test.ts, logger.test.ts (unit)

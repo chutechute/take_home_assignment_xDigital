@@ -1,12 +1,12 @@
 import { createApp } from "./app.js";
 import { createPool, migrate } from "./db/pool.js";
-import { createGeminiClassifier } from "./llm.js";
+import { createGroqClassifier } from "./llm.js";
 import { logger } from "./logger.js";
 
 const PORT = Number(process.env.PORT ?? 8000);
 const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://postgres:postgres@localhost:5432/taskapp";
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const GEMINI_MODEL = process.env.GEMINI_MODEL ?? "gemini-2.5-flash";
+const GROQ_API_KEY = process.env.GROQ_API_KEY;
+const GROQ_MODEL = process.env.GROQ_MODEL ?? "openai/gpt-oss-20b";
 
 // Log crashes before the process exits, so they can be debugged.
 process.on("unhandledRejection", (err) => {
@@ -25,12 +25,12 @@ try {
 }
 
 // Never log the key itself, only whether one is set.
-if (GEMINI_API_KEY) {
-  logger.info({ model: GEMINI_MODEL }, "LLM skill identification enabled");
+if (GROQ_API_KEY) {
+  logger.info({ model: GROQ_MODEL }, "LLM skill identification enabled");
 } else {
-  logger.warn("GEMINI_API_KEY is not set: tasks created without skills will stay without skills");
+  logger.warn("GROQ_API_KEY is not set: tasks created without skills will stay without skills");
 }
-const classify = GEMINI_API_KEY ? createGeminiClassifier(GEMINI_API_KEY, GEMINI_MODEL) : undefined;
+const classify = GROQ_API_KEY ? createGroqClassifier(GROQ_API_KEY, GROQ_MODEL) : undefined;
 
 const server = createApp(db, classify).listen(PORT, () => {
   logger.info({ port: PORT }, "API listening");
