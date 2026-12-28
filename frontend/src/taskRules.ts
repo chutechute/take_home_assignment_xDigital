@@ -40,3 +40,19 @@ export function withStatus(tasks: Task[], taskId: number, status: Task["status"]
       : { ...task, subtasks: withStatus(task.subtasks, taskId, status) },
   );
 }
+
+/** How many open (To-do or In Progress) and Done tasks each developer has, subtasks included. */
+export function workload(tasks: Task[]): Map<number, { open: number; done: number }> {
+  const result = new Map<number, { open: number; done: number }>();
+  const visit = (task: Task) => {
+    if (task.developer) {
+      const entry = result.get(task.developer.id) ?? { open: 0, done: 0 };
+      if (task.status === "Done") entry.done += 1;
+      else entry.open += 1;
+      result.set(task.developer.id, entry);
+    }
+    task.subtasks.forEach(visit);
+  };
+  tasks.forEach(visit);
+  return result;
+}

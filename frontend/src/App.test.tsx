@@ -404,3 +404,25 @@ describe("Board view", () => {
     expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"))).toEqual(["Upload API"]);
   });
 });
+
+describe("Team panel", () => {
+  it("shows each developer's skills and workload, and filters by them when clicked", async () => {
+    const user = userEvent.setup();
+    const assigned = [{ ...tasks[0], subtasks: [{ ...tasks[0].subtasks[0], developer: developers[1] }] }];
+    fetchMock.mockImplementation((url: string) =>
+      json(url === "/api/tasks" ? assigned : url === "/api/developers" ? developers : skills),
+    );
+    renderAt("/");
+    const bob = await screen.findByRole("button", { name: "Show Bob's tasks" });
+    expect(bob).toHaveTextContent("1 open · 0 done");
+    expect(bob).toHaveTextContent("Backend");
+
+    await user.click(bob);
+    expect(bob).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("Filter by assignee")).toHaveValue("2");
+    expect(screen.getByText("Profile page").closest(".task-row")).toHaveClass("is-context");
+
+    await user.click(bob); // clicking again clears it
+    expect(screen.getByLabelText("Filter by assignee")).toHaveValue("");
+  });
+});
