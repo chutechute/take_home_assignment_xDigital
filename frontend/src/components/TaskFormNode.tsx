@@ -36,7 +36,10 @@ export default function TaskFormNode({ draft, label, skills, onChange, onRemove 
         <div className="task-node-header">
           <strong>{label === "1" ? "Task" : `Subtask ${label}`}</strong>
           <span className="spacer" />
-          <button type="button" onClick={() => onChange({ ...draft, subtasks: [...draft.subtasks, newDraft()] })}>
+          <button
+            type="button"
+            onClick={() => onChange({ ...draft, subtasks: [...draft.subtasks, newDraft()] })}
+          >
             Add Subtask
           </button>
           {onRemove && (

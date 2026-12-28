@@ -17,8 +17,7 @@ export const api = {
   getTasks: () => request<Task[]>("/tasks"),
   getDevelopers: () => request<Developer[]>("/developers"),
   getSkills: () => request<Skill[]>("/skills"),
-  createTask: (task: NewTask) =>
-    request<Task>("/tasks", { method: "POST", body: JSON.stringify(task) }),
+  createTask: (task: NewTask) => request<Task>("/tasks", { method: "POST", body: JSON.stringify(task) }),
   updateTask: (id: number, changes: { status?: Status; developerId?: number | null }) =>
     request<Task>(`/tasks/${id}`, { method: "PATCH", body: JSON.stringify(changes) }),
 };

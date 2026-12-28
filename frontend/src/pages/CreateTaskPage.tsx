@@ -22,7 +22,10 @@ export default function CreateTaskPage() {
   const navigate = useNavigate();
 
   useEffect(() => {
-    api.getSkills().then(setSkills).catch((err: Error) => setError(err.message));
+    api
+      .getSkills()
+      .then(setSkills)
+      .catch((err: Error) => setError(err.message));
   }, []);
 
   async function handleSubmit(e: FormEvent) {

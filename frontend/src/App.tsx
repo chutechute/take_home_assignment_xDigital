@@ -7,7 +7,9 @@ export default function App() {
     <>
       <nav className="nav">
         <span className="brand">Task Assignment</span>
-        <NavLink to="/" end>Tasks</NavLink>
+        <NavLink to="/" end>
+          Tasks
+        </NavLink>
         <NavLink to="/create">Create Task</NavLink>
       </nav>
       <main>

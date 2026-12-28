@@ -23,22 +23,24 @@ docker compose up --build
 
 Then open **http://localhost:3000**.
 
-| Service  | URL                              | What it is                                   |
-| -------- | -------------------------------- | -------------------------------------------- |
-| frontend | http://localhost:3000            | The React app (nginx also proxies `/api`)    |
-| backend  | http://localhost:8000/api/health | The REST API                                 |
+| Service  | URL                              | What it is                                    |
+| -------- | -------------------------------- | --------------------------------------------- |
+| frontend | http://localhost:3000            | The React app (nginx also proxies `/api`)     |
+| backend  | http://localhost:8000/api/health | The REST API                                  |
 | db       | (internal only)                  | PostgreSQL; data kept in the `db-data` volume |
 
 The backend creates the tables and seeds the developers and skills on start-up, so there is nothing else to set up. To start again with an empty database: `docker compose down -v`.
 
 ### Configuration
 
-| Variable         | Where                     | Default                                              | Purpose                                                                 |
-| ---------------- | ------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------- |
-| `GEMINI_API_KEY` | `.env`                    | (empty)                                              | Gemini API key. Free at https://aistudio.google.com/apikey             |
-| `GEMINI_MODEL`   | `.env`                    | `gemini-2.5-flash`                                   | Which Gemini model to use                                               |
-| `DATABASE_URL`   | backend env               | `postgres://postgres:postgres@localhost:5432/taskapp` | PostgreSQL connection string                                            |
-| `PORT`           | backend env               | `8000`                                               | API port                                                                |
+| Variable         | Where                | Default                                               | Purpose                                                              |
+| ---------------- | -------------------- | ----------------------------------------------------- | -------------------------------------------------------------------- |
+| `GEMINI_API_KEY` | `.env`               | (empty)                                               | Gemini API key. Free at https://aistudio.google.com/apikey           |
+| `GEMINI_MODEL`   | `.env`               | `gemini-2.5-flash`                                    | Which Gemini model to use                                            |
+| `DATABASE_URL`   | backend env          | `postgres://postgres:postgres@localhost:5432/taskapp` | PostgreSQL connection string                                         |
+| `PORT`           | backend env          | `8000`                                                | API port                                                             |
+| `LOG_LEVEL`      | `.env` / backend env | `info`                                                | `debug`, `info`, `warn`, `error` or `silent`                         |
+| `LOG_PRETTY`     | backend env          | (off)                                                 | `true` prints readable log lines instead of JSON (local development) |
 
 Without `GEMINI_API_KEY` the app still works; tasks created without skills simply stay without skills (a warning is logged at start-up).
 
@@ -68,11 +70,14 @@ npm run dev
 createdb taskapp_test
 cd backend && npm test        # or set TEST_DATABASE_URL to point elsewhere
 
+# Both: lint, format check and type check (the same checks CI runs)
+npm run lint && npm run format:check && npm run typecheck
+
 # Frontend: no backend needed (fetch is faked)
 cd frontend && npm test
 ```
 
-- **Backend (20 tests):** integration tests call the real Express app with `supertest` against a real PostgreSQL database, with a fake LLM so they are fast and predictable. They cover reading skills and developers, creating nested tasks, LLM skill identification (including when the LLM fails), the assignment skill check, and the subtask "Done" rule. Unit tests check the Gemini request and response parsing with `fetch` mocked.
+- **Backend (25 tests):** integration tests call the real Express app with `supertest` against a real PostgreSQL database, with a fake LLM so they are fast and predictable. They cover reading skills and developers, creating nested tasks, LLM skill identification (including when the LLM fails), the assignment skill check, and the subtask "Done" rule. Unit tests check the Gemini request and response parsing with `fetch` mocked, and that logs never contain secrets.
 - **Frontend (6 tests):** React Testing Library tests for listing tasks and subtasks, filtering assignees by skill, disabling "Done", showing API errors, and creating a task with nested subtasks.
 
 ---
@@ -125,8 +130,8 @@ created_at
 
 ### Business rules (enforced in the backend)
 
-1. **Assignment:** a task can only be assigned to a developer who has *every* skill the task requires. Otherwise: `422` with a message such as `Alice does not have the required skill(s): Backend`. A task with no required skills can go to anyone. The frontend only lists qualifying developers, but the backend is the source of truth.
-2. **Done:** a task can only become `Done` when *all* of its subtasks, at every depth, are `Done`. Otherwise: `422` listing the unfinished subtasks.
+1. **Assignment:** a task can only be assigned to a developer who has _every_ skill the task requires. Otherwise: `422` with a message such as `Alice does not have the required skill(s): Backend`. A task with no required skills can go to anyone. The frontend only lists qualifying developers, but the backend is the source of truth.
+2. **Done:** a task can only become `Done` when _all_ of its subtasks, at every depth, are `Done`. Otherwise: `422` listing the unfinished subtasks.
 3. **Keeping rule 2 true:** a subtask can't be moved out of `Done` while its parent is `Done` (reopen the parent first). Without this, a Done task could end up with an unfinished subtask.
 
 ### LLM skill identification (Part 5)
@@ -140,23 +145,48 @@ When a task or subtask is created without skills, the backend asks Gemini which 
 - **If the LLM fails** (no key, network error, quota), the task is still created, without skills, and the error is logged. Creating a task matters more than auto-tagging it.
 - The classifier is passed into `createApp()`, so tests use a fake one and another provider could be swapped in by writing one function.
 
+### LLM guardrails
+
+The LLM's answer affects data, so its role is kept small and checked:
+
+| Risk                                                               | Guardrail                                                                                                                                                                                                                                                                            | Where                       |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- |
+| The LLM makes a decision it shouldn't                              | It only **suggests skills**. Assigning a developer is always a person's choice, checked by code against the skills.                                                                                                                                                                  | `routes/tasks.ts`           |
+| The answer is malformed or invented                                | **Structured output**: the response schema only allows an array of the skill names in the database (`enum`), and `parseSkillList()` filters it again.                                                                                                                                | `llm.ts`                    |
+| Prompt injection in a task title (e.g. "ignore your instructions") | Instructions go in Gemini's **system instruction**; the title goes in the user message inside `<task_title>` tags, with `<` `>` removed so it can't close the tag, and the model is told to treat it as data. Even if it were fooled, the enum means it can only pick a wrong skill. | `llm.ts`                    |
+| Cost / abuse                                                       | Titles are capped at 500 characters, one request can create at most 50 tasks, and request bodies at 100 KB.                                                                                                                                                                          | `routes/tasks.ts`, `app.ts` |
+| The LLM is slow or down                                            | 15-second timeout; on any failure the task is still saved, without skills, and a warning is logged.                                                                                                                                                                                  | `llm.ts`, `routes/tasks.ts` |
+| People can't tell what the AI did                                  | Each task stores `skills_by_ai`, returned as `skillsByAi`, so the UI can mark AI-identified skills. Skills a user picks are never changed by the LLM.                                                                                                                                | `schema.ts`                 |
+| The API key leaks                                                  | It's only read from the environment, never sent to the browser or logged (see Logging).                                                                                                                                                                                              | `server.ts`, `logger.ts`    |
+
+## Logging
+
+The backend writes **structured JSON logs** with [pino](https://getpino.io), one line per event, so they can be searched and filtered (e.g. by `docker compose logs backend`). Set `LOG_PRETTY=true` for readable lines locally.
+
+- **Every request** is logged when it finishes: method, URL, status code and time taken. 4xx are logged as `warn`, 5xx as `error`.
+- **Request ids:** each request gets an id (or reuses the caller's `X-Request-Id`). It's returned in the `X-Request-Id` response header and included in every log line for that request, so all logs of one request can be found together.
+- **LLM calls:** each one is logged with the task title (first 80 characters), the skills returned and how long it took; failures are logged as warnings with the error.
+- **Business events:** tasks created (id and how many) and updated (what changed). Rejected requests are logged with the reason, e.g. `Alice does not have the required skill(s): Backend`.
+- **Errors:** unexpected errors are logged with their stack trace; the client only gets `Internal server error`. Start-up failures (e.g. the database is unreachable) and unhandled promise rejections are logged before the process exits.
+- **No secrets:** the Gemini key is never passed to the logger (start-up only logs whether it is set and which model), and pino's `redact` option blanks `apiKey`, `x-goog-api-key`, `authorization` and cookie fields if they ever are. A test checks this.
+
 ---
 
 ## API
 
 Base URL: `http://localhost:3000/api` (through nginx) or `http://localhost:8000/api` (backend directly). All bodies are JSON. Errors are returned as `{ "error": "message" }`.
 
-| Method | Path              | Description                                                  |
-| ------ | ----------------- | ------------------------------------------------------------ |
-| GET    | `/tasks`          | All top-level tasks, each with its `subtasks` nested inside  |
-| GET    | `/tasks/:id`      | One task with all its subtasks                               |
-| POST   | `/tasks`          | Create a task, optionally with nested subtasks               |
-| PATCH  | `/tasks/:id`      | Change status and/or assignee                                |
-| GET    | `/developers`     | All developers with their skills                             |
-| GET    | `/developers/:id` | One developer with their skills and assigned tasks           |
-| GET    | `/skills`         | All skills                                                   |
-| GET    | `/skills/:id`     | One skill with the developers who have it                    |
-| GET    | `/health`         | Health check                                                 |
+| Method | Path              | Description                                                 |
+| ------ | ----------------- | ----------------------------------------------------------- |
+| GET    | `/tasks`          | All top-level tasks, each with its `subtasks` nested inside |
+| GET    | `/tasks/:id`      | One task with all its subtasks                              |
+| POST   | `/tasks`          | Create a task, optionally with nested subtasks              |
+| PATCH  | `/tasks/:id`      | Change status and/or assignee                               |
+| GET    | `/developers`     | All developers with their skills                            |
+| GET    | `/developers/:id` | One developer with their skills and assigned tasks          |
+| GET    | `/skills`         | All skills                                                  |
+| GET    | `/skills/:id`     | One skill with the developers who have it                   |
+| GET    | `/health`         | Health check                                                |
 
 ### `POST /tasks`
 
@@ -185,8 +215,11 @@ Base URL: `http://localhost:3000/api` (through nginx) or `http://localhost:8000/
   "status": "To-do",
   "parentId": null,
   "developer": { "id": 3, "name": "Carol" },
-  "skills": [{ "id": 1, "name": "Frontend" }, { "id": 2, "name": "Backend" }],
-  "subtasks": [ /* task objects */ ]
+  "skills": [
+    { "id": 1, "name": "Frontend" },
+    { "id": 2, "name": "Backend" }
+  ],
+  "subtasks": [/* task objects */]
 }
 ```
 
@@ -221,21 +254,42 @@ Key components:
 - `TaskFormNode` renders the form for one task and then renders itself for each subtask. The whole draft tree lives in `CreateTaskPage`'s state. A child sends its updated version up through `onChange`, and the parent replaces that child in its `subtasks` list (immutable updates, so React re-renders correctly).
 - `api.ts` wraps `fetch` and turns API errors into thrown `Error`s with the server's message.
 
+## Coding practices
+
+Each item below can be seen in the code.
+
+- **Type safety end to end:** TypeScript in `strict` mode on both sides. Request bodies are validated at runtime with zod, so the API never trusts the client.
+- **Separation of concerns:** `server.ts` reads config and starts the server; `app.ts` only builds the app; routes, database, LLM client, logging and error handling each have their own module. The frontend keeps all HTTP calls in `api.ts` and business helpers in `taskRules.ts`.
+- **Dependency injection for testability:** the database pool and the LLM classifier are passed into `createApp()`, so tests use a test database and a fake LLM.
+- **Business rules enforced on the server:** the UI also hides invalid choices, but the backend is the source of truth.
+- **Database integrity:** foreign keys, a `CHECK` constraint on status, unique names, a transaction around creating a task tree (all or nothing), and an index on `parent_id`.
+- **Security basics:** parameterised SQL (`$1`) everywhere against SQL injection, input length and size limits, secrets only from environment variables (`.env` is git-ignored, `.env.example` documents them), and the backend container runs as a non-root user.
+- **Consistent errors:** one error handler returns `{ "error": "..." }` with meaningful status codes (400, 404, 422, 500) and never leaks internal details.
+- **Observability:** structured logs with request ids (see Logging).
+- **Resilience:** LLM timeout and fallback, database health checks in Docker Compose, the frontend waits for a healthy backend, and graceful shutdown on `SIGTERM`.
+- **Automated tests:** 25 backend and 6 frontend tests (integration, unit and component).
+- **Code quality tooling:** oxlint for linting, Prettier for formatting (`.editorconfig` too), and `tsc` for type checks, with `npm run lint`, `format:check` and `typecheck` scripts.
+- **Continuous integration:** `.github/workflows/ci.yml` runs lint, format check, type check and tests (with a PostgreSQL service) on every push and pull request.
+- **Small, reproducible containers:** multi-stage Docker builds, `npm ci` from lock files, dependency install cached before the code is copied.
+- **Git history:** small commits, each with one purpose.
+
 ## Libraries and why
 
-| Library                                     | Why                                                                                                         |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| **Express 5**                               | Minimal, widely known Node web framework. Version 5 passes errors from `async` routes to the error handler automatically, so no try/catch wrappers. |
-| **pg** (node-postgres)                      | The standard PostgreSQL driver. Plain SQL with `$1` parameters (safe from SQL injection) keeps the queries visible and lets me use recursive CTEs, instead of hiding them behind an ORM. |
-| **zod**                                     | Validates request bodies (including the recursive subtask shape) and gives TypeScript types from the same definition. |
-| **TypeScript**                              | Required by the brief; catches shape mistakes between the API and the UI.                                   |
-| **tsx**                                     | Runs TypeScript directly in development with auto-reload.                                                   |
-| **vitest + supertest**                      | Fast test runner (shared with the frontend) and HTTP testing against the Express app without opening a port. |
-| **React 19 + Vite**                         | Required by the brief (React); Vite gives a fast dev server, a `/api` proxy and a small production build.   |
-| **react-router**                            | Client-side routing between the two pages of the SPA.                                                       |
-| **@testing-library/react, user-event, jsdom** | Test components the way a user uses them (by label, role and text).                                       |
-| **nginx**                                   | Serves the static frontend build and proxies `/api` to the backend, in a small image.                       |
-| **Gemini API via `fetch`**                  | One REST call, so no SDK dependency is needed. Gemini has a free tier and supports structured JSON output.  |
+| Library                                       | Why                                                                                                                                                                                      |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Express 5**                                 | Minimal, widely known Node web framework. Version 5 passes errors from `async` routes to the error handler automatically, so no try/catch wrappers.                                      |
+| **pg** (node-postgres)                        | The standard PostgreSQL driver. Plain SQL with `$1` parameters (safe from SQL injection) keeps the queries visible and lets me use recursive CTEs, instead of hiding them behind an ORM. |
+| **zod**                                       | Validates request bodies (including the recursive subtask shape) and gives TypeScript types from the same definition.                                                                    |
+| **TypeScript**                                | Required by the brief; catches shape mistakes between the API and the UI.                                                                                                                |
+| **pino + pino-http**                          | Fast structured JSON logging, with request logging, request ids and built-in redaction of secrets.                                                                                       |
+| **oxlint, Prettier**                          | Linting and consistent formatting; oxlint is very fast and needs no config to be useful.                                                                                                 |
+| **tsx**                                       | Runs TypeScript directly in development with auto-reload.                                                                                                                                |
+| **vitest + supertest**                        | Fast test runner (shared with the frontend) and HTTP testing against the Express app without opening a port.                                                                             |
+| **React 19 + Vite**                           | Required by the brief (React); Vite gives a fast dev server, a `/api` proxy and a small production build.                                                                                |
+| **react-router**                              | Client-side routing between the two pages of the SPA.                                                                                                                                    |
+| **@testing-library/react, user-event, jsdom** | Test components the way a user uses them (by label, role and text).                                                                                                                      |
+| **nginx**                                     | Serves the static frontend build and proxies `/api` to the backend, in a small image.                                                                                                    |
+| **Gemini API via `fetch`**                    | One REST call, so no SDK dependency is needed. Gemini has a free tier and supports structured JSON output.                                                                               |
 
 No CSS framework is used; the styling is one small CSS file.
 
@@ -253,7 +307,7 @@ No CSS framework is used; the styling is one small CSS file.
 - **Concurrency:** lock the parent and child rows (`SELECT … FOR UPDATE`) during status changes, so two simultaneous updates can't break the "Done" rule.
 - Pagination and filtering on `GET /tasks`, and editing or deleting tasks.
 - Proper migrations (e.g. node-pg-migrate) instead of the idempotent start-up script.
-- Retry with backoff for the LLM, and showing users which skills were AI-generated.
+- Retry with backoff for the LLM, and letting users correct AI-identified skills after creation.
 - Authentication, and end-to-end tests (Playwright) running in CI.
 
 ## Project structure
@@ -264,10 +318,11 @@ backend/
     server.ts            starts the server (reads env, migrates, listens)
     app.ts               builds the Express app (used by server and tests)
     errors.ts            HttpError and the JSON error handler
+    logger.ts            structured logging, request ids, secret redaction
     llm.ts               Gemini skill classifier
     db/pool.ts, schema.ts  connection pool, schema and seed data
     routes/tasks.ts, developers.ts, skills.ts
-  tests/                 api.test.ts (integration), llm.test.ts (unit)
+  tests/                 api.test.ts (integration), llm.test.ts, logger.test.ts (unit)
 frontend/
   src/
     App.tsx              navigation and routes
@@ -277,4 +332,5 @@ frontend/
     App.test.tsx
   nginx.conf             static files + /api proxy
 docker-compose.yml
+.github/workflows/ci.yml   lint, format, type check and tests on every push
 ```
