@@ -28,14 +28,17 @@ const newTaskSchema: z.ZodType<NewTaskInput> = z.lazy(() =>
   }),
 );
 
-// Body of PATCH /tasks/:id. developerId: null un-assigns the task.
+// Body of PATCH /tasks/:id. Every field is optional; send only what changes.
+// developerId: null un-assigns the task. skillIds replaces the required skills.
 const updateTaskSchema = z
   .object({
+    title: z.string().trim().min(1, "Title is required").max(500).optional(),
+    skillIds: z.array(z.number().int().positive()).min(1, "Pick at least one skill").optional(),
     status: z.enum(STATUSES).optional(),
     developerId: z.number().int().positive().nullable().optional(),
   })
-  .refine((body) => body.status !== undefined || body.developerId !== undefined, {
-    message: "Provide status and/or developerId",
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: "Provide at least one of title, skillIds, status or developerId",
   });
 
 // ---------- Reading tasks ----------
@@ -232,12 +235,13 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
   });
 
   // Change a task's status and/or assignee, enforcing the business rules.
+  // Edit a task: title, required skills, status and/or assignee, enforcing the business rules.
   router.patch("/:id", async (req, res) => {
     const id = parseId(req.params.id);
-    const { status, developerId } = updateTaskSchema.parse(req.body);
+    const { title, skillIds, status, developerId } = updateTaskSchema.parse(req.body);
 
     const { rows } = await db.query(
-      `SELECT t.id, t.status, p.status AS parent_status
+      `SELECT t.id, t.status, t.developer_id, p.status AS parent_status
        FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id
        WHERE t.id = $1`,
       [id],
@@ -245,8 +249,17 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
     if (rows.length === 0) throw new HttpError(404, "Task not found");
     const current = rows[0];
 
-    if (developerId != null) {
-      await checkDeveloperCanTakeTask(db, developerId, id);
+    if (skillIds) {
+      const { rows: known } = await db.query("SELECT id FROM skills WHERE id = ANY($1)", [skillIds]);
+      const unknown = skillIds.filter((sid) => !known.some((k) => k.id === sid));
+      if (unknown.length > 0) throw new HttpError(400, `Unknown skill id(s): ${unknown.join(", ")}`);
+    }
+
+    // The assignee after this change must have every skill required after this change.
+    const assignee: number | null = developerId !== undefined ? developerId : current.developer_id;
+    const requiredSkills = skillIds ?? (await getTaskSkillIds(db, id));
+    if (assignee !== null && (developerId != null || skillIds)) {
+      await checkDeveloperHasSkills(db, assignee, requiredSkills);
     }
 
     if (status === "Done" && current.status !== "Done") {
@@ -273,31 +286,60 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
       throw new HttpError(422, "The parent task is Done. Reopen the parent task first.");
     }
 
-    await db.query(
-      `UPDATE tasks SET
-         status = COALESCE($2, status),
-         developer_id = CASE WHEN $3 THEN $4::int ELSE developer_id END
-       WHERE id = $1`,
-      [id, status ?? null, developerId !== undefined, developerId ?? null],
+    // A transaction, because changing skills touches two tables.
+    const client = await db.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `UPDATE tasks SET
+           title = COALESCE($2, title),
+           status = COALESCE($3, status),
+           developer_id = CASE WHEN $4 THEN $5::int ELSE developer_id END
+         WHERE id = $1`,
+        [id, title ?? null, status ?? null, developerId !== undefined, developerId ?? null],
+      );
+      if (skillIds) {
+        // Skills picked by a person replace the old ones, AI-identified or not.
+        await client.query("DELETE FROM task_skills WHERE task_id = $1", [id]);
+        for (const skillId of new Set(skillIds)) {
+          await client.query("INSERT INTO task_skills (task_id, skill_id) VALUES ($1, $2)", [id, skillId]);
+        }
+        await client.query("UPDATE tasks SET skills_by_ai = false WHERE id = $1", [id]);
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    req.log.info(
+      { taskId: id, titleChanged: title !== undefined, skillIds, status, developerId },
+      "Task updated",
     );
-    req.log.info({ taskId: id, status, developerId }, "Task updated");
     res.json(await getTaskTree(db, id));
   });
 
   return router;
 }
 
-/** Throws unless the developer exists and has every skill the task requires. */
-async function checkDeveloperCanTakeTask(db: Db, developerId: number, taskId: number) {
+async function getTaskSkillIds(db: Db, taskId: number): Promise<number[]> {
+  const { rows } = await db.query("SELECT skill_id FROM task_skills WHERE task_id = $1", [taskId]);
+  return rows.map((r) => r.skill_id);
+}
+
+/** Throws unless the developer exists and has every one of the given skills. */
+async function checkDeveloperHasSkills(db: Db, developerId: number, skillIds: number[]) {
   const dev = await db.query("SELECT name FROM developers WHERE id = $1", [developerId]);
   if (dev.rows.length === 0) throw new HttpError(400, `Developer ${developerId} not found`);
 
   const { rows: missing } = await db.query(
-    `SELECT s.name FROM task_skills ts
-     JOIN skills s ON s.id = ts.skill_id
-     WHERE ts.task_id = $1
-       AND ts.skill_id NOT IN (SELECT skill_id FROM developer_skills WHERE developer_id = $2)`,
-    [taskId, developerId],
+    `SELECT name FROM skills
+     WHERE id = ANY($1)
+       AND id NOT IN (SELECT skill_id FROM developer_skills WHERE developer_id = $2)
+     ORDER BY id`,
+    [skillIds, developerId],
   );
   if (missing.length > 0) {
     throw new HttpError(

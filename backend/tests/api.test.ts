@@ -174,6 +174,46 @@ describe("assigning tasks", () => {
   });
 });
 
+describe("editing tasks", () => {
+  it("changes the title and replaces AI skills with the user's choice", async () => {
+    const task = await createTask({ title: "Profile page" }); // AI picks Frontend
+    expect(task.skillsByAi).toBe(true);
+    const res = await request(app)
+      .patch(`/api/tasks/${task.id}`)
+      .send({ title: "Profile API", skillIds: [BACKEND] });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      title: "Profile API",
+      skillsByAi: false,
+      skills: [{ name: "Backend" }],
+    });
+  });
+
+  it("refuses a skill change the assigned developer can't cover", async () => {
+    const task = await createTask({ title: "t", skillIds: [FRONTEND] });
+    await request(app).patch(`/api/tasks/${task.id}`).send({ developerId: ALICE });
+    const res = await request(app)
+      .patch(`/api/tasks/${task.id}`)
+      .send({ skillIds: [FRONTEND, BACKEND] });
+    expect(res.status).toBe(422);
+    expect(res.body.error).toContain("Alice does not have the required skill(s): Backend");
+
+    // Changing the assignee in the same request makes it valid.
+    const ok = await request(app)
+      .patch(`/api/tasks/${task.id}`)
+      .send({ skillIds: [FRONTEND, BACKEND], developerId: CAROL });
+    expect(ok.status).toBe(200);
+  });
+
+  it("rejects an empty title, an empty skill list and an empty body", async () => {
+    const task = await createTask({ title: "t", skillIds: [FRONTEND] });
+    const patch = (body: object) => request(app).patch(`/api/tasks/${task.id}`).send(body);
+    expect((await patch({ title: "  " })).status).toBe(400);
+    expect((await patch({ skillIds: [] })).status).toBe(400);
+    expect((await patch({})).status).toBe(400);
+  });
+});
+
 describe("changing status", () => {
   it("changes the status", async () => {
     const task = await createTask({ title: "t", skillIds: [BACKEND] });
