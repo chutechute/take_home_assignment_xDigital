@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
 import Icon from "../components/Icon";
+import FilterBar from "../components/FilterBar";
 import TaskRow from "../components/TaskRow";
+import { filterTree, isFiltering, NO_FILTERS, type Filters } from "../filters";
 import { countByStatus } from "../taskRules";
 import type { Developer, Skill, Task, TaskChanges } from "../types";
 
@@ -12,6 +14,7 @@ export default function TaskListPage() {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
 
   // Load tasks and developers once, when the page opens.
   useEffect(() => {
@@ -42,6 +45,8 @@ export default function TaskListPage() {
   }
 
   const counts = countByStatus(tasks);
+  const filtering = isFiltering(filters);
+  const visible = filterTree(tasks, filters);
   const stats = [
     { label: "All tasks", value: counts.all, tone: "all" },
     { label: "To-do", value: counts["To-do"], tone: "todo" },
@@ -103,24 +108,48 @@ export default function TaskListPage() {
           </Link>
         </div>
       ) : (
-        <div className="table" role="table" aria-label="Tasks">
-          <div className="task-row table-head" role="row">
-            <div role="columnheader">Task</div>
-            <div role="columnheader">Skills</div>
-            <div role="columnheader">Status</div>
-            <div role="columnheader">Assignee</div>
-          </div>
-          {tasks.map((task) => (
-            <TaskRow
-              key={task.id}
-              task={task}
-              depth={0}
-              developers={developers}
-              skills={skills}
-              onUpdate={update}
-            />
-          ))}
-        </div>
+        <>
+          <FilterBar
+            filters={filters}
+            onChange={setFilters}
+            skills={skills}
+            developers={developers}
+            shown={visible.matched.size}
+            total={counts.all}
+          />
+          {visible.tasks.length === 0 ? (
+            <div className="empty">
+              <p>No tasks match these filters.</p>
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={() => setFilters(NO_FILTERS)}
+              >
+                Clear filters
+              </button>
+            </div>
+          ) : (
+            <div className="table" role="table" aria-label="Tasks">
+              <div className="task-row table-head" role="row">
+                <div role="columnheader">Task</div>
+                <div role="columnheader">Skills</div>
+                <div role="columnheader">Status</div>
+                <div role="columnheader">Assignee</div>
+              </div>
+              {visible.tasks.map((task) => (
+                <TaskRow
+                  key={task.id}
+                  task={task}
+                  depth={0}
+                  developers={developers}
+                  skills={skills}
+                  onUpdate={update}
+                  matched={filtering ? visible.matched : undefined}
+                />
+              ))}
+            </div>
+          )}
+        </>
       )}
       <p className="footnote">The assignee menu only lists developers who have every required skill.</p>
     </>

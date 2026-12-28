@@ -13,6 +13,8 @@ interface Props {
   developers: Developer[];
   skills: Skill[];
   onUpdate: (taskId: number, changes: TaskChanges) => Promise<boolean>;
+  /** While filtering: the ids that match. Other rows are only shown as context, faded. */
+  matched?: Set<number>;
 }
 
 const STATUS_CLASS: Record<Status, string> = {
@@ -22,7 +24,7 @@ const STATUS_CLASS: Record<Status, string> = {
 };
 
 /** One row for a task, followed by rows for its subtasks (rendered recursively). */
-export default function TaskRow({ task, depth, developers, skills, onUpdate }: Props) {
+export default function TaskRow({ task, depth, developers, skills, onUpdate, matched }: Props) {
   const [expanded, setExpanded] = useState(true);
   const [editing, setEditing] = useState(false);
   const hasSubtasks = task.subtasks.length > 0;
@@ -31,7 +33,10 @@ export default function TaskRow({ task, depth, developers, skills, onUpdate }: P
 
   return (
     <>
-      <div className={`task-row ${depth > 0 ? "is-subtask" : ""}`} role="row">
+      <div
+        className={`task-row ${depth > 0 ? "is-subtask" : ""} ${matched && !matched.has(task.id) ? "is-context" : ""}`}
+        role="row"
+      >
         <div className="cell-title" role="cell" style={{ paddingLeft: `${depth * 26}px` }}>
           {hasSubtasks ? (
             <button
@@ -140,6 +145,7 @@ export default function TaskRow({ task, depth, developers, skills, onUpdate }: P
             developers={developers}
             skills={skills}
             onUpdate={onUpdate}
+            matched={matched}
           />
         ))}
     </>

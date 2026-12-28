@@ -319,3 +319,23 @@ describe("Other list states", () => {
     expect(screen.queryByLabelText("Title of task 1.1")).not.toBeInTheDocument();
   });
 });
+
+describe("Search and filters", () => {
+  it("searches by title and shows the parent of a matching subtask, faded", async () => {
+    const user = userEvent.setup();
+    renderAt("/");
+    await user.type(await screen.findByLabelText("Search tasks"), "upload");
+    expect(screen.getByText("Upload API")).toBeInTheDocument();
+    expect(screen.getByText("Profile page").closest(".task-row")).toHaveClass("is-context");
+    expect(screen.getByText("1 of 2 match")).toBeInTheDocument();
+  });
+
+  it("shows a message and a way out when nothing matches", async () => {
+    const user = userEvent.setup();
+    renderAt("/");
+    await user.selectOptions(await screen.findByLabelText("Filter by status"), "Done");
+    expect(screen.getByText("No tasks match these filters.")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "Clear filters" })[0]);
+    expect(screen.getByText("Upload API")).toBeInTheDocument();
+  });
+});
