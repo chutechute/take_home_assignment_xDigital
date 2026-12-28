@@ -323,9 +323,9 @@ No CSS framework is used; the styling is one small CSS file.
 ## What I would add with more time
 
 - **Concurrency:** lock the parent and child rows (`SELECT … FOR UPDATE`) during status changes, so two simultaneous updates can't break the "Done" rule.
-- Pagination and filtering on `GET /tasks`, and editing or deleting tasks.
+- Pagination and filtering on `GET /tasks`, and deleting tasks.
 - Proper migrations (e.g. node-pg-migrate) instead of the idempotent start-up script.
-- Retry with backoff for the LLM, and deleting tasks.
+- Retry with backoff for the LLM when it hits a rate limit.
 - Authentication, and end-to-end tests (Playwright) running in CI.
 
 ## Project structure
