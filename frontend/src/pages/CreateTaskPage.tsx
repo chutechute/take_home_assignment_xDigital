@@ -62,6 +62,12 @@ export default function CreateTaskPage() {
           Break big work into subtasks. If no skills are selected, AI will choose them based on the task
           title.
         </p>
+        {error && (
+          <div role="alert" className="alert">
+            <Icon name="alert" size={18} />
+            <span>{error}</span>
+          </div>
+        )}
         <TaskFormNode draft={draft} label="1" skills={skills} onChange={setDraft} />
       </div>
 
@@ -90,12 +96,6 @@ export default function CreateTaskPage() {
         <p className="footnote">
           New tasks start as To-do and unassigned. Assign developers from the task list.
         </p>
-        {error && (
-          <div role="alert" className="alert">
-            <Icon name="alert" size={18} />
-            <span>{error}</span>
-          </div>
-        )}
         <button type="submit" className="button button-primary button-block" disabled={saving}>
           {saving ? "Saving…" : `Save ${all.length} ${all.length === 1 ? "task" : "tasks"}`}
         </button>

@@ -142,22 +142,38 @@ async function fillMissingSkills(
   }
 
   const started = Date.now();
+  let answers;
   try {
-    const answers = await classify(
+    answers = await classify(
       needSkills.map((task) => task.title),
       skills.map((s) => s.name),
     );
-    needSkills.forEach((task, i) => {
-      task.skillIds = skills.filter((s) => answers[i]?.includes(s.name)).map((s) => s.id);
-      task.skillsByAi = task.skillIds.length > 0;
-    });
-    log.info(
-      { tasks: titles.map((title, i) => ({ title, skills: answers[i] })), durationMs: Date.now() - started },
-      "LLM identified skills",
-    );
   } catch (err) {
     log.warn({ titles, err, durationMs: Date.now() - started }, "LLM failed: tasks saved without skills");
+    return root;
   }
+  log.info(
+    { tasks: titles.map((title, i) => ({ title, ...answers[i] })), durationMs: Date.now() - started },
+    "LLM identified skills",
+  );
+
+  // Guardrail: refuse titles the LLM flagged as instructions to an AI (prompt injection).
+  // Nothing is saved, so the user can reword the title or pick the skills themselves.
+  const flagged = needSkills.filter((_, i) => answers[i]?.suspicious).map((task) => task.title);
+  if (flagged.length > 0) {
+    log.warn({ titles: flagged.map((t) => t.slice(0, 80)) }, "Possible prompt injection: request refused");
+    throw new HttpError(
+      422,
+      `${flagged.length === 1 ? "This title looks" : "These titles look"} like an instruction to the AI rather than a task: ${flagged
+        .map((t) => `"${t.slice(0, 120)}"`)
+        .join(", ")}. Please reword it, or pick the skills yourself.`,
+    );
+  }
+
+  needSkills.forEach((task, i) => {
+    task.skillIds = skills.filter((s) => answers[i]?.skills.includes(s.name)).map((s) => s.id);
+    task.skillsByAi = task.skillIds.length > 0;
+  });
   return root;
 }
 
