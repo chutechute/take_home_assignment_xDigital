@@ -19,11 +19,12 @@ export function subtaskProgress(task: Task): { done: number; total: number } {
   return { done, total };
 }
 
-/** Counts every task (subtasks included) by status, for the summary cards. */
+/** Counts every task (subtasks included) by status, and how many are unassigned, for the summary cards. */
 export function countByStatus(tasks: Task[]): Record<string, number> {
-  const counts: Record<string, number> = { all: 0, "To-do": 0, "In Progress": 0, Done: 0 };
+  const counts: Record<string, number> = { all: 0, "To-do": 0, "In Progress": 0, Done: 0, unassigned: 0 };
   const visit = (task: Task) => {
     counts.all += 1;
+    if (!task.developer) counts.unassigned += 1;
     counts[task.status] += 1;
     task.subtasks.forEach(visit);
   };

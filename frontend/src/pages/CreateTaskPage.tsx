@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { newDraft, type DraftTask } from "../components/draftTask";
-import Icon from "../components/Icon";
+import Icon, { Sparkle } from "../components/Icon";
 import TaskFormNode from "../components/TaskFormNode";
 import type { NewTask, Skill } from "../types";
 
@@ -58,7 +58,10 @@ export default function CreateTaskPage() {
     <form className="create-layout" onSubmit={handleSubmit}>
       <div className="create-main">
         <h1>Create task</h1>
-        <p className="subtitle">Break big work into subtasks. Leave skills empty and AI will suggest them.</p>
+        <p className="subtitle">
+          Break big work into subtasks. If no skills are selected, AI will choose them based on the task
+          title.
+        </p>
         <TaskFormNode draft={draft} label="1" skills={skills} onChange={setDraft} />
       </div>
 
@@ -78,6 +81,12 @@ export default function CreateTaskPage() {
             <dd className="ai-count">{aiCount}</dd>
           </div>
         </dl>
+        {aiCount > 0 && (
+          <p className="disclaimer">
+            <Sparkle size={12} /> AI can make mistakes. Check the skills it picks on the task list, and edit
+            them if needed.
+          </p>
+        )}
         <p className="footnote">
           New tasks start as To-do and unassigned. Assign developers from the task list.
         </p>

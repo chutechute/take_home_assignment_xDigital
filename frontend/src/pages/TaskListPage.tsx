@@ -4,33 +4,40 @@ import { api } from "../api";
 import Icon from "../components/Icon";
 import TaskRow from "../components/TaskRow";
 import { countByStatus } from "../taskRules";
-import type { Developer, Status, Task } from "../types";
+import type { Developer, Skill, Task, TaskChanges } from "../types";
 
 export default function TaskListPage() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [developers, setDevelopers] = useState<Developer[]>([]);
+  const [skills, setSkills] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   // Load tasks and developers once, when the page opens.
   useEffect(() => {
-    Promise.all([api.getTasks(), api.getDevelopers()])
-      .then(([tasks, developers]) => {
+    Promise.all([api.getTasks(), api.getDevelopers(), api.getSkills()])
+      .then(([tasks, developers, skills]) => {
         setTasks(tasks);
         setDevelopers(developers);
+        setSkills(skills);
       })
       .catch((err: Error) => setError(err.message))
       .finally(() => setLoading(false));
   }, []);
 
-  /** Sends a change to the backend, then reloads the list so it matches the database. */
-  async function update(taskId: number, changes: { status?: Status; developerId?: number | null }) {
+  /**
+   * Sends a change to the backend, then reloads the list so it matches the database.
+   * Returns false (and shows the backend's message) if the change was refused.
+   */
+  async function update(taskId: number, changes: TaskChanges): Promise<boolean> {
     setError("");
     try {
       await api.updateTask(taskId, changes);
       setTasks(await api.getTasks());
+      return true;
     } catch (err) {
       setError((err as Error).message);
+      return false;
     }
   }
 
@@ -40,6 +47,7 @@ export default function TaskListPage() {
     { label: "To-do", value: counts["To-do"] },
     { label: "In progress", value: counts["In Progress"] },
     { label: "Done", value: counts.Done },
+    { label: "Unassigned", value: counts.unassigned },
   ];
 
   return (
@@ -91,7 +99,14 @@ export default function TaskListPage() {
             <div role="columnheader">Assignee</div>
           </div>
           {tasks.map((task) => (
-            <TaskRow key={task.id} task={task} depth={0} developers={developers} onUpdate={update} />
+            <TaskRow
+              key={task.id}
+              task={task}
+              depth={0}
+              developers={developers}
+              skills={skills}
+              onUpdate={update}
+            />
           ))}
         </div>
       )}

@@ -121,6 +121,36 @@ describe("Task list extras", () => {
   });
 });
 
+describe("Editing a task", () => {
+  it("sends only the changed title and skills, and closes the editor", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "PATCH") return json(tasks[0]);
+      return json(url === "/api/tasks" ? tasks : url === "/api/developers" ? developers : skills);
+    });
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Edit Upload API" }));
+    const editor = screen.getByRole("form", { name: "Edit Upload API" });
+    const title = within(editor).getByLabelText("Title");
+    await user.clear(title);
+    await user.type(title, "Upload API with resize");
+    await user.click(within(editor).getByRole("checkbox", { name: "Frontend" }));
+    await user.click(within(editor).getByRole("button", { name: "Save changes" }));
+
+    const patch = fetchMock.mock.calls.find(([, options]) => options?.method === "PATCH");
+    expect(patch![0]).toBe("/api/tasks/2");
+    expect(JSON.parse(patch![1].body)).toEqual({ title: "Upload API with resize", skillIds: [2, 1] });
+    expect(screen.queryByRole("form", { name: "Edit Upload API" })).not.toBeInTheDocument();
+  });
+
+  it("counts unassigned tasks, subtasks included", async () => {
+    renderAt("/");
+    expect(
+      (await screen.findByText("Unassigned", { selector: ".stat-label" })).nextSibling,
+    ).toHaveTextContent("2");
+  });
+});
+
 describe("Create task page", () => {
   it("creates a task with nested subtasks", async () => {
     const user = userEvent.setup();
@@ -149,6 +179,13 @@ describe("Create task page", () => {
     });
     // After saving, the app goes back to the task list.
     expect(await screen.findByRole("heading", { name: "Tasks" })).toBeInTheDocument();
+  });
+
+  it("warns that AI can make mistakes when AI will pick skills", async () => {
+    renderAt("/create");
+    expect(await screen.findByText(/AI can make mistakes/)).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Frontend" }));
+    expect(screen.queryByText(/AI can make mistakes/)).not.toBeInTheDocument();
   });
 
   it("does not submit when a title is empty", async () => {

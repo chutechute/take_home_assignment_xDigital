@@ -1,4 +1,4 @@
-import type { Developer, NewTask, Skill, Status, Task } from "./types";
+import type { Developer, NewTask, Skill, Task, TaskChanges } from "./types";
 
 /** Calls the backend and returns the JSON body, or throws the API's error message. */
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -18,6 +18,6 @@ export const api = {
   getDevelopers: () => request<Developer[]>("/developers"),
   getSkills: () => request<Skill[]>("/skills"),
   createTask: (task: NewTask) => request<Task>("/tasks", { method: "POST", body: JSON.stringify(task) }),
-  updateTask: (id: number, changes: { status?: Status; developerId?: number | null }) =>
+  updateTask: (id: number, changes: TaskChanges) =>
     request<Task>(`/tasks/${id}`, { method: "PATCH", body: JSON.stringify(changes) }),
 };

@@ -77,8 +77,8 @@ npm run lint && npm run format:check && npm run typecheck
 cd frontend && npm test
 ```
 
-- **Backend (26 tests):** integration tests call the real Express app with `supertest` against a real PostgreSQL database, with a fake LLM so they are fast and predictable. They cover reading skills and developers, creating nested tasks, LLM skill identification (including when the LLM fails), the assignment skill check, and the subtask "Done" rule. Unit tests check the Groq request and response parsing with `fetch` mocked, and that logs never contain secrets.
-- **Frontend (8 tests):** React Testing Library tests for listing tasks and subtasks, filtering assignees by skill, disabling "Done", showing API errors, the AI badge, collapsing subtasks, switching pages without a reload, and creating a task with nested subtasks.
+- **Backend (29 tests):** integration tests call the real Express app with `supertest` against a real PostgreSQL database, with a fake LLM so they are fast and predictable. They cover reading skills and developers, creating nested tasks, LLM skill identification (including when the LLM fails), the assignment skill check, and the subtask "Done" rule. Unit tests check the Groq request and response parsing with `fetch` mocked, and that logs never contain secrets.
+- **Frontend (11 tests):** React Testing Library tests for listing tasks and subtasks, filtering assignees by skill, disabling "Done", showing API errors, the AI badge, the unassigned count, collapsing subtasks, editing a task, switching pages without a reload, the AI disclaimer, and creating a task with nested subtasks.
 
 ---
 
@@ -133,6 +133,7 @@ created_at
 1. **Assignment:** a task can only be assigned to a developer who has _every_ skill the task requires. Otherwise: `422` with a message such as `Alice does not have the required skill(s): Backend`. A task with no required skills can go to anyone. The frontend only lists qualifying developers, but the backend is the source of truth.
 2. **Done:** a task can only become `Done` when _all_ of its subtasks, at every depth, are `Done`. Otherwise: `422` listing the unfinished subtasks.
 3. **Keeping rule 2 true:** a subtask can't be moved out of `Done` while its parent is `Done` (reopen the parent first). Without this, a Done task could end up with an unfinished subtask.
+4. **Editing skills:** if a task is assigned, its required skills can only change to ones the assignee has (or the assignee changes in the same request). Otherwise: `422`. Skills set by editing are the user's choice, so the task's AI flag is cleared.
 
 ### LLM skill identification (Part 5)
 
@@ -191,7 +192,7 @@ Base URL: `http://localhost:3000/api` (through nginx) or `http://localhost:8000/
 | GET    | `/tasks`          | All top-level tasks, each with its `subtasks` nested inside |
 | GET    | `/tasks/:id`      | One task with all its subtasks                              |
 | POST   | `/tasks`          | Create a task, optionally with nested subtasks              |
-| PATCH  | `/tasks/:id`      | Change status and/or assignee                               |
+| PATCH  | `/tasks/:id`      | Edit title, skills, status and/or assignee                  |
 | GET    | `/developers`     | All developers with their skills                            |
 | GET    | `/developers/:id` | One developer with their skills and assigned tasks          |
 | GET    | `/skills`         | All skills                                                  |
@@ -240,8 +241,11 @@ Base URL: `http://localhost:3000/api` (through nginx) or `http://localhost:8000/
 { "developerId": 3 }
 { "developerId": null }          // un-assign
 { "status": "In Progress", "developerId": 2 }
+{ "title": "Avatar upload API", "skillIds": [2] }
 ```
 
+- Send only the fields that change; at least one is required.
+- `title`: 1 to 500 characters. `skillIds`: replaces the required skills, at least one.
 - `status`: `"To-do"`, `"In Progress"` or `"Done"`.
 - Returns `200` with the updated task. `400` invalid input, `404` task not found, `422` a business rule was broken (see above).
 
@@ -255,13 +259,14 @@ Base URL: `http://localhost:3000/api` (through nginx) or `http://localhost:8000/
 
 A **single-page application** (React Router): the browser loads the app once, and moving between the Task List and Create pages swaps React components without a page reload. Opening or refreshing `/create` directly also works, because nginx sends `index.html` for every non-API path and React Router shows the right page.
 
-- **Tasks (`/`)**: summary cards (counts by status, subtasks included), then a table of all tasks with subtasks indented under their parent and collapsible. Tasks with subtasks show a progress bar. Skills are coloured tags, with an **AI** badge when the LLM identified them. Status and assignee are dropdowns that save straight away. The assignee list only shows developers who have all the required skills, and "Done" is disabled until every subtask is Done. If the backend still rejects a change, its message is shown in a banner.
-- **Create (`/create`)**: a card for the task, with **Add subtask** on every card, so subtasks nest to any depth (joined by connector lines). Skills are toggle chips; when none is picked, the card says the AI will pick them. A summary panel counts tasks, subtasks and how many will use AI, and the Save button says how many tasks will be created.
+- **Tasks (`/`)**: summary cards (counts by status and unassigned, subtasks included), then a table of all tasks with subtasks indented under their parent and collapsible. Tasks with subtasks show a progress bar. Skills are coloured tags, with an **AI** badge when the LLM identified them. Status and assignee are dropdowns that save straight away. The assignee list only shows developers who have all the required skills, and "Done" is disabled until every subtask is Done. The pencil button next to a title opens an inline editor to change the title and skills, e.g. to fix a wrong AI pick. If the backend still rejects a change, its message is shown in a banner.
+- **Create (`/create`)**: a card for the task, with **Add subtask** on every card, so subtasks nest to any depth (joined by connector lines). Skills are toggle chips; when none is picked, the card says AI will choose them from the title, and the summary shows a note that AI can make mistakes and its picks can be edited. A summary panel counts tasks, subtasks and how many will use AI, and the Save button says how many tasks will be created.
 
 Key components:
 
 - `TaskRow` renders one task row and then renders itself for each subtask (recursion), with deeper indentation. It keeps its own expanded/collapsed state.
 - `TaskFormNode` renders the form for one task and then renders itself for each subtask. The whole draft tree lives in `CreateTaskPage`'s state. A child sends its updated version up through `onChange`, and the parent replaces that child in its `subtasks` list (immutable updates, so React re-renders correctly).
+- `TaskEditor` is the inline edit form, and `SkillPicker` the skill chips shared by the create and edit forms.
 - `SkillTags`, `Avatar` and `Icon` are small presentational components; `taskRules.ts` holds pure helpers (qualified developers, subtask progress, counts) that are easy to test.
 - `api.ts` wraps `fetch` and turns API errors into thrown `Error`s with the server's message.
 - Styling is one CSS file with design tokens (CSS variables) at the top; no CSS framework. Fonts (Inter, Space Grotesk) are bundled with `@fontsource`, so the app works offline.
@@ -280,7 +285,7 @@ Each item below can be seen in the code.
 - **Consistent errors:** one error handler returns `{ "error": "..." }` with meaningful status codes (400, 404, 422, 500) and never leaks internal details.
 - **Observability:** structured logs with request ids (see Logging).
 - **Resilience:** LLM timeout and fallback, database health checks in Docker Compose, the frontend waits for a healthy backend, and graceful shutdown on `SIGTERM`.
-- **Automated tests:** 26 backend and 8 frontend tests (integration, unit and component).
+- **Automated tests:** 29 backend and 11 frontend tests (integration, unit and component).
 - **Code quality tooling:** oxlint for linting, Prettier for formatting (`.editorconfig` too), and `tsc` for type checks, with `npm run lint`, `format:check` and `typecheck` scripts.
 - **Continuous integration:** `.github/workflows/ci.yml` runs lint, format check, type check and tests (with a PostgreSQL service) on every push and pull request.
 - **Small, reproducible containers:** multi-stage Docker builds, `npm ci` from lock files, dependency install cached before the code is copied.
@@ -312,7 +317,7 @@ No CSS framework is used; the styling is one small CSS file.
 - Developers and skills are fixed seed data (the brief only asks to read them).
 - A task with no required skills (for example, if the LLM failed) can be assigned to any developer.
 - "All its subtasks" means every subtask at every depth, not only direct children.
-- Tasks can't be deleted or renamed (not in the brief).
+- Tasks can be edited (title and skills) but not deleted (not in the brief).
 - Skills chosen by the user are never changed by the LLM; the LLM only fills in tasks with none.
 
 ## What I would add with more time
@@ -320,7 +325,7 @@ No CSS framework is used; the styling is one small CSS file.
 - **Concurrency:** lock the parent and child rows (`SELECT … FOR UPDATE`) during status changes, so two simultaneous updates can't break the "Done" rule.
 - Pagination and filtering on `GET /tasks`, and editing or deleting tasks.
 - Proper migrations (e.g. node-pg-migrate) instead of the idempotent start-up script.
-- Retry with backoff for the LLM, and letting users correct AI-identified skills after creation.
+- Retry with backoff for the LLM, and deleting tasks.
 - Authentication, and end-to-end tests (Playwright) running in CI.
 
 ## Project structure

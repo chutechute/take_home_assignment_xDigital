@@ -31,3 +31,11 @@ export interface NewTask {
   skillIds: number[];
   subtasks: NewTask[];
 }
+
+/** What PATCH /tasks/:id accepts: send only the fields that change. */
+export interface TaskChanges {
+  title?: string;
+  skillIds?: number[];
+  status?: Status;
+  developerId?: number | null;
+}

@@ -1,16 +1,18 @@
 import { useState } from "react";
 import { qualifiedDevelopers, subtaskProgress } from "../taskRules";
-import type { Developer, Status, Task } from "../types";
+import type { Developer, Skill, Status, Task, TaskChanges } from "../types";
 import { STATUSES } from "../types";
 import Avatar from "./Avatar";
 import Icon from "./Icon";
 import SkillTags from "./SkillTags";
+import TaskEditor from "./TaskEditor";
 
 interface Props {
   task: Task;
   depth: number; // 0 for a top-level task, 1 for its subtasks, and so on
   developers: Developer[];
-  onUpdate: (taskId: number, changes: { status?: Status; developerId?: number | null }) => void;
+  skills: Skill[];
+  onUpdate: (taskId: number, changes: TaskChanges) => Promise<boolean>;
 }
 
 const STATUS_CLASS: Record<Status, string> = {
@@ -20,8 +22,9 @@ const STATUS_CLASS: Record<Status, string> = {
 };
 
 /** One row for a task, followed by rows for its subtasks (rendered recursively). */
-export default function TaskRow({ task, depth, developers, onUpdate }: Props) {
+export default function TaskRow({ task, depth, developers, skills, onUpdate }: Props) {
   const [expanded, setExpanded] = useState(true);
+  const [editing, setEditing] = useState(false);
   const hasSubtasks = task.subtasks.length > 0;
   const progress = subtaskProgress(task);
   const allSubtasksDone = task.subtasks.every((sub) => sub.status === "Done");
@@ -43,8 +46,18 @@ export default function TaskRow({ task, depth, developers, onUpdate }: Props) {
           ) : (
             <span className="expander-spacer">{depth > 0 ? "↳" : ""}</span>
           )}
-          <div>
-            <div className="task-title">{task.title}</div>
+          <div className="title-block">
+            <div className="task-title">
+              {task.title}
+              <button
+                type="button"
+                className="edit-button"
+                aria-label={`Edit ${task.title}`}
+                onClick={() => setEditing(true)}
+              >
+                <Icon name="pencil" size={13} />
+              </button>
+            </div>
             {hasSubtasks && (
               <div className="progress">
                 <div className="progress-track">
@@ -105,9 +118,29 @@ export default function TaskRow({ task, depth, developers, onUpdate }: Props) {
         </div>
       </div>
 
+      {editing && (
+        <div className="task-row-editor" role="row" style={{ paddingLeft: `${20 + depth * 26 + 26}px` }}>
+          <div role="cell">
+            <TaskEditor
+              task={task}
+              skills={skills}
+              onSave={(changes) => onUpdate(task.id, changes)}
+              onCancel={() => setEditing(false)}
+            />
+          </div>
+        </div>
+      )}
+
       {expanded &&
         task.subtasks.map((sub) => (
-          <TaskRow key={sub.id} task={sub} depth={depth + 1} developers={developers} onUpdate={onUpdate} />
+          <TaskRow
+            key={sub.id}
+            task={sub}
+            depth={depth + 1}
+            developers={developers}
+            skills={skills}
+            onUpdate={onUpdate}
+          />
         ))}
     </>
   );

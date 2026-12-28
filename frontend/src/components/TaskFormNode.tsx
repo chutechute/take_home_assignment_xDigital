@@ -1,6 +1,7 @@
 import type { Skill } from "../types";
 import { newDraft, type DraftTask } from "./draftTask";
 import Icon, { Sparkle } from "./Icon";
+import SkillPicker from "./SkillPicker";
 
 interface Props {
   draft: DraftTask;
@@ -17,13 +18,6 @@ interface Props {
  */
 export default function TaskFormNode({ draft, label, skills, onChange, onRemove }: Props) {
   const isSubtask = onRemove !== undefined;
-
-  function toggleSkill(skillId: number) {
-    const skillIds = draft.skillIds.includes(skillId)
-      ? draft.skillIds.filter((id) => id !== skillId)
-      : [...draft.skillIds, skillId];
-    onChange({ ...draft, skillIds });
-  }
 
   function updateSubtask(changed: DraftTask) {
     onChange({ ...draft, subtasks: draft.subtasks.map((s) => (s.key === changed.key ? changed : s)) });
@@ -75,24 +69,14 @@ export default function TaskFormNode({ draft, label, skills, onChange, onRemove 
 
         <fieldset className="skill-picker">
           <legend className="field-label">Skills</legend>
-          {skills.map((skill) => {
-            const checked = draft.skillIds.includes(skill.id);
-            return (
-              <label key={skill.id} className={`chip ${checked ? "chip-on" : ""}`}>
-                <input
-                  type="checkbox"
-                  className="visually-hidden"
-                  checked={checked}
-                  onChange={() => toggleSkill(skill.id)}
-                />
-                <Icon name={checked ? "check" : "plus"} size={12} />
-                {skill.name}
-              </label>
-            );
-          })}
+          <SkillPicker
+            skills={skills}
+            selected={draft.skillIds}
+            onChange={(skillIds) => onChange({ ...draft, skillIds })}
+          />
           {draft.skillIds.length === 0 && (
             <span className="ai-hint">
-              <Sparkle size={12} /> AI will pick skills on save
+              <Sparkle size={12} /> No skills selected: AI will choose them from the title
             </span>
           )}
         </fieldset>
