@@ -1,0 +1,255 @@
+import { Router } from "express";
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import type { Db } from "../db/pool.js";
+import { HttpError, parseId } from "../errors.js";
+import type { SkillClassifier } from "../llm.js";
+
+export const STATUSES = ["To-do", "In Progress", "Done"] as const;
+
+// ---------- Request validation ----------
+
+/** Body of POST /tasks. A task can contain subtasks, which can contain subtasks, and so on. */
+export interface NewTaskInput {
+  title: string;
+  skillIds?: number[];
+  subtasks?: NewTaskInput[];
+}
+
+const newTaskSchema: z.ZodType<NewTaskInput> = z.lazy(() =>
+  z.object({
+    title: z.string().trim().min(1, "Title is required").max(500),
+    skillIds: z.array(z.number().int().positive()).optional(),
+    subtasks: z.array(newTaskSchema).optional(),
+  }),
+);
+
+// Body of PATCH /tasks/:id. developerId: null un-assigns the task.
+const updateTaskSchema = z
+  .object({
+    status: z.enum(STATUSES).optional(),
+    developerId: z.number().int().positive().nullable().optional(),
+  })
+  .refine((body) => body.status !== undefined || body.developerId !== undefined, {
+    message: "Provide status and/or developerId",
+  });
+
+// ---------- Reading tasks ----------
+
+export interface Task {
+  id: number;
+  title: string;
+  status: (typeof STATUSES)[number];
+  parentId: number | null;
+  developer: { id: number; name: string } | null;
+  skills: { id: number; name: string }[];
+  subtasks: Task[];
+}
+
+// One row per task, with its developer and its skills as a JSON array.
+// $1 = NULL reads every task; $1 = some id reads that task and all its descendants
+// (a recursive query walks down parent_id links).
+const TASKS_SQL = `
+  WITH RECURSIVE subtree AS (
+    SELECT id FROM tasks WHERE $1::int IS NULL OR id = $1
+    UNION
+    SELECT t.id FROM tasks t JOIN subtree ON t.parent_id = subtree.id
+  )
+  SELECT t.id, t.title, t.status, t.parent_id AS "parentId",
+         CASE WHEN d.id IS NULL THEN NULL
+              ELSE json_build_object('id', d.id, 'name', d.name) END AS developer,
+         COALESCE(json_agg(json_build_object('id', s.id, 'name', s.name) ORDER BY s.id)
+                  FILTER (WHERE s.id IS NOT NULL), '[]') AS skills
+  FROM tasks t
+  LEFT JOIN developers d ON d.id = t.developer_id
+  LEFT JOIN task_skills ts ON ts.task_id = t.id
+  LEFT JOIN skills s ON s.id = ts.skill_id
+  WHERE t.id IN (SELECT id FROM subtree)
+  GROUP BY t.id, d.id
+  ORDER BY t.id`;
+
+/** Turns a flat list of tasks into a tree, using parentId. Returns the roots. */
+export function buildTree(rows: Omit<Task, "subtasks">[], rootId?: number): Task[] {
+  const byId = new Map<number, Task>();
+  for (const row of rows) byId.set(row.id, { ...row, subtasks: [] });
+
+  const roots: Task[] = [];
+  for (const task of byId.values()) {
+    const parent = task.parentId === null ? undefined : byId.get(task.parentId);
+    const isRoot = rootId !== undefined ? task.id === rootId : task.parentId === null;
+    if (isRoot) roots.push(task);
+    else parent?.subtasks.push(task);
+  }
+  return roots;
+}
+
+async function getTaskTree(db: Db, id: number): Promise<Task | undefined> {
+  const { rows } = await db.query(TASKS_SQL, [id]);
+  return buildTree(rows, id)[0];
+}
+
+// ---------- Creating tasks ----------
+
+/**
+ * Part 5: fills in skillIds for every task in the tree that has none, by asking the LLM.
+ * Calls run in parallel. If the LLM fails, the task is still created, just without skills.
+ */
+async function fillMissingSkills(
+  task: NewTaskInput,
+  skills: { id: number; name: string }[],
+  classify: SkillClassifier | undefined,
+): Promise<NewTaskInput> {
+  let skillIds = task.skillIds ?? [];
+  if (skillIds.length === 0 && classify) {
+    try {
+      const names = await classify(task.title, skills.map((s) => s.name));
+      skillIds = skills.filter((s) => names.includes(s.name)).map((s) => s.id);
+    } catch (err) {
+      console.error(`Skill identification failed for "${task.title}":`, err);
+    }
+  }
+  const subtasks = await Promise.all(
+    (task.subtasks ?? []).map((sub) => fillMissingSkills(sub, skills, classify)),
+  );
+  return { ...task, skillIds, subtasks };
+}
+
+/** Inserts a task, its skills and (recursively) its subtasks. Returns the new id. */
+async function insertTask(client: PoolClient, task: NewTaskInput, parentId: number | null) {
+  const { rows } = await client.query(
+    "INSERT INTO tasks (title, parent_id) VALUES ($1, $2) RETURNING id",
+    [task.title, parentId],
+  );
+  const id: number = rows[0].id;
+  for (const skillId of new Set(task.skillIds)) {
+    await client.query("INSERT INTO task_skills (task_id, skill_id) VALUES ($1, $2)", [id, skillId]);
+  }
+  for (const sub of task.subtasks ?? []) {
+    await insertTask(client, sub, id);
+  }
+  return id;
+}
+
+function collectSkillIds(task: NewTaskInput): number[] {
+  return [...(task.skillIds ?? []), ...(task.subtasks ?? []).flatMap(collectSkillIds)];
+}
+
+// ---------- Routes ----------
+
+export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Router {
+  const router = Router();
+
+  // All tasks, as a tree: top-level tasks with their subtasks nested inside.
+  router.get("/", async (_req, res) => {
+    const { rows } = await db.query(TASKS_SQL, [null]);
+    res.json(buildTree(rows));
+  });
+
+  // One task with all its subtasks.
+  router.get("/:id", async (req, res) => {
+    const task = await getTaskTree(db, parseId(req.params.id));
+    if (!task) throw new HttpError(404, "Task not found");
+    res.json(task);
+  });
+
+  // Create a task, optionally with nested subtasks. New tasks start as "To-do", unassigned.
+  router.post("/", async (req, res) => {
+    const input = newTaskSchema.parse(req.body);
+
+    const { rows: skills } = await db.query("SELECT id, name FROM skills ORDER BY id");
+    const unknown = collectSkillIds(input).filter((id) => !skills.some((s) => s.id === id));
+    if (unknown.length > 0) throw new HttpError(400, `Unknown skill id(s): ${unknown.join(", ")}`);
+
+    // Call the LLM before opening the transaction, so a slow LLM doesn't hold a DB connection.
+    const withSkills = await fillMissingSkills(input, skills, classify);
+
+    // A transaction makes the whole tree save, or none of it.
+    const client = await db.connect();
+    let id: number;
+    try {
+      await client.query("BEGIN");
+      id = await insertTask(client, withSkills, null);
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+    res.status(201).json(await getTaskTree(db, id));
+  });
+
+  // Change a task's status and/or assignee, enforcing the business rules.
+  router.patch("/:id", async (req, res) => {
+    const id = parseId(req.params.id);
+    const { status, developerId } = updateTaskSchema.parse(req.body);
+
+    const { rows } = await db.query(
+      `SELECT t.id, t.status, p.status AS parent_status
+       FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id
+       WHERE t.id = $1`,
+      [id],
+    );
+    if (rows.length === 0) throw new HttpError(404, "Task not found");
+    const current = rows[0];
+
+    if (developerId != null) {
+      await checkDeveloperCanTakeTask(db, developerId, id);
+    }
+
+    if (status === "Done" && current.status !== "Done") {
+      // Part 4.2: every subtask (at any depth) must be Done first.
+      const { rows: open } = await db.query(
+        `WITH RECURSIVE descendants AS (
+           SELECT id, title, status FROM tasks WHERE parent_id = $1
+           UNION ALL
+           SELECT t.id, t.title, t.status FROM tasks t JOIN descendants d ON t.parent_id = d.id
+         )
+         SELECT title FROM descendants WHERE status <> 'Done'`,
+        [id],
+      );
+      if (open.length > 0) {
+        throw new HttpError(
+          422,
+          `All subtasks must be Done first. Not done yet: ${open.map((r) => `"${r.title}"`).join(", ")}`,
+        );
+      }
+    }
+
+    if (status !== undefined && status !== "Done" && current.parent_status === "Done") {
+      // Keeps rule 4.2 true afterwards: a Done task never has an unfinished subtask.
+      throw new HttpError(422, "The parent task is Done. Reopen the parent task first.");
+    }
+
+    await db.query(
+      `UPDATE tasks SET
+         status = COALESCE($2, status),
+         developer_id = CASE WHEN $3 THEN $4::int ELSE developer_id END
+       WHERE id = $1`,
+      [id, status ?? null, developerId !== undefined, developerId ?? null],
+    );
+    res.json(await getTaskTree(db, id));
+  });
+
+  return router;
+}
+
+/** Throws unless the developer exists and has every skill the task requires. */
+async function checkDeveloperCanTakeTask(db: Db, developerId: number, taskId: number) {
+  const dev = await db.query("SELECT name FROM developers WHERE id = $1", [developerId]);
+  if (dev.rows.length === 0) throw new HttpError(400, `Developer ${developerId} not found`);
+
+  const { rows: missing } = await db.query(
+    `SELECT s.name FROM task_skills ts
+     JOIN skills s ON s.id = ts.skill_id
+     WHERE ts.task_id = $1
+       AND ts.skill_id NOT IN (SELECT skill_id FROM developer_skills WHERE developer_id = $2)`,
+    [taskId, developerId],
+  );
+  if (missing.length > 0) {
+    throw new HttpError(
+      422,
+      `${dev.rows[0].name} does not have the required skill(s): ${missing.map((r) => r.name).join(", ")}`,
+    );
+  }
+}

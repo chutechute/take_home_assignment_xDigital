@@ -1,0 +1,187 @@
+// Integration tests: the real Express app against a real PostgreSQL test database,
+// with a fake LLM so tests are fast, free and predictable.
+import request from "supertest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { createPool, migrate } from "../src/db/pool.js";
+import type { SkillClassifier } from "../src/llm.js";
+
+const db = createPool(
+  process.env.TEST_DATABASE_URL ?? "postgres://postgres:postgres@localhost:5432/taskapp_test",
+);
+
+// Fake LLM: "page" means Frontend, "API" means Backend.
+const fakeClassifier: SkillClassifier = async (title) => {
+  const skills: string[] = [];
+  if (/page/i.test(title)) skills.push("Frontend");
+  if (/api/i.test(title)) skills.push("Backend");
+  return skills;
+};
+const app = createApp(db, fakeClassifier);
+
+// Seeded ids: skills Frontend=1, Backend=2; developers Alice=1, Bob=2, Carol=3, Dave=4.
+const FRONTEND = 1;
+const BACKEND = 2;
+const ALICE = 1;
+const BOB = 2;
+const CAROL = 3;
+
+beforeAll(async () => {
+  await db.query("DROP TABLE IF EXISTS task_skills, tasks, developer_skills, developers, skills");
+  await migrate(db);
+});
+beforeEach(async () => {
+  await db.query("TRUNCATE tasks RESTART IDENTITY CASCADE");
+});
+afterAll(async () => {
+  await db.end();
+});
+
+async function createTask(body: object) {
+  const res = await request(app).post("/api/tasks").send(body);
+  expect(res.status).toBe(201);
+  return res.body;
+}
+
+describe("skills and developers", () => {
+  it("lists the seeded skills", async () => {
+    const res = await request(app).get("/api/skills");
+    expect(res.body).toEqual([
+      { id: FRONTEND, name: "Frontend" },
+      { id: BACKEND, name: "Backend" },
+    ]);
+  });
+
+  it("reads one skill with its developers", async () => {
+    const res = await request(app).get(`/api/skills/${BACKEND}`);
+    expect(res.body.developers.map((d: { name: string }) => d.name)).toEqual(["Bob", "Carol", "Dave"]);
+  });
+
+  it("lists developers with their skills", async () => {
+    const res = await request(app).get("/api/developers");
+    const carol = res.body.find((d: { name: string }) => d.name === "Carol");
+    expect(carol.skills.map((s: { name: string }) => s.name)).toEqual(["Frontend", "Backend"]);
+  });
+
+  it("returns 404 for a missing developer", async () => {
+    const res = await request(app).get("/api/developers/999");
+    expect(res.status).toBe(404);
+  });
+});
+
+describe("creating tasks", () => {
+  it("creates a task with the given skills, To-do and unassigned", async () => {
+    const task = await createTask({ title: "Build the API", skillIds: [FRONTEND] });
+    expect(task).toMatchObject({
+      title: "Build the API",
+      status: "To-do",
+      developer: null,
+      skills: [{ id: FRONTEND, name: "Frontend" }],
+    });
+  });
+
+  it("uses the LLM when no skills are given", async () => {
+    const task = await createTask({ title: "Profile page backed by an API" });
+    expect(task.skills.map((s: { name: string }) => s.name)).toEqual(["Frontend", "Backend"]);
+  });
+
+  it("creates nested subtasks, and uses the LLM for each one without skills", async () => {
+    const task = await createTask({
+      title: "Profile feature",
+      skillIds: [FRONTEND, BACKEND],
+      subtasks: [
+        { title: "Profile page", subtasks: [{ title: "Upload API" }] },
+        { title: "Write docs", skillIds: [BACKEND] },
+      ],
+    });
+    expect(task.subtasks).toHaveLength(2);
+    expect(task.subtasks[0].skills.map((s: { name: string }) => s.name)).toEqual(["Frontend"]);
+    expect(task.subtasks[0].subtasks[0]).toMatchObject({
+      title: "Upload API",
+      parentId: task.subtasks[0].id,
+      skills: [{ name: "Backend" }],
+    });
+
+    const list = await request(app).get("/api/tasks");
+    expect(list.body).toHaveLength(1); // only the top-level task; subtasks are nested
+  });
+
+  it("rejects a missing title and unknown skills", async () => {
+    expect((await request(app).post("/api/tasks").send({ title: " " })).status).toBe(400);
+    expect((await request(app).post("/api/tasks").send({ title: "x", skillIds: [99] })).status).toBe(400);
+  });
+
+  it("still creates the task when the LLM fails", async () => {
+    const brokenLlm: SkillClassifier = async () => {
+      throw new Error("LLM down");
+    };
+    const res = await request(createApp(db, brokenLlm)).post("/api/tasks").send({ title: "Page" });
+    expect(res.status).toBe(201);
+    expect(res.body.skills).toEqual([]);
+  });
+});
+
+describe("assigning tasks", () => {
+  it("assigns a developer who has all the required skills", async () => {
+    const task = await createTask({ title: "t", skillIds: [FRONTEND, BACKEND] });
+    const res = await request(app).patch(`/api/tasks/${task.id}`).send({ developerId: CAROL });
+    expect(res.status).toBe(200);
+    expect(res.body.developer).toEqual({ id: CAROL, name: "Carol" });
+  });
+
+  it("rejects a developer missing a required skill", async () => {
+    const task = await createTask({ title: "t", skillIds: [FRONTEND, BACKEND] });
+    const res = await request(app).patch(`/api/tasks/${task.id}`).send({ developerId: ALICE });
+    expect(res.status).toBe(422);
+    expect(res.body.error).toContain("Alice does not have the required skill(s): Backend");
+  });
+
+  it("un-assigns with developerId null", async () => {
+    const task = await createTask({ title: "t", skillIds: [BACKEND] });
+    await request(app).patch(`/api/tasks/${task.id}`).send({ developerId: BOB });
+    const res = await request(app).patch(`/api/tasks/${task.id}`).send({ developerId: null });
+    expect(res.body.developer).toBeNull();
+  });
+});
+
+describe("changing status", () => {
+  it("changes the status", async () => {
+    const task = await createTask({ title: "t", skillIds: [BACKEND] });
+    const res = await request(app).patch(`/api/tasks/${task.id}`).send({ status: "In Progress" });
+    expect(res.body.status).toBe("In Progress");
+  });
+
+  it("rejects an unknown status", async () => {
+    const task = await createTask({ title: "t", skillIds: [BACKEND] });
+    const res = await request(app).patch(`/api/tasks/${task.id}`).send({ status: "Finished" });
+    expect(res.status).toBe(400);
+  });
+
+  it("only allows Done when every subtask, at any depth, is Done", async () => {
+    const parent = await createTask({
+      title: "parent",
+      skillIds: [BACKEND],
+      subtasks: [{ title: "child", skillIds: [BACKEND], subtasks: [{ title: "grandchild", skillIds: [BACKEND] }] }],
+    });
+    const child = parent.subtasks[0];
+    const grandchild = child.subtasks[0];
+    const patch = (id: number, status: string) =>
+      request(app).patch(`/api/tasks/${id}`).send({ status });
+
+    expect((await patch(parent.id, "Done")).status).toBe(422);
+    expect((await patch(child.id, "Done")).status).toBe(422);
+    expect((await patch(grandchild.id, "Done")).status).toBe(200);
+    expect((await patch(child.id, "Done")).status).toBe(200);
+    expect((await patch(parent.id, "Done")).status).toBe(200);
+
+    // A subtask of a Done task can't be reopened until the parent is reopened.
+    expect((await patch(child.id, "To-do")).status).toBe(422);
+    expect((await patch(parent.id, "To-do")).status).toBe(200);
+    expect((await patch(child.id, "To-do")).status).toBe(200);
+  });
+
+  it("returns 404 for a missing task", async () => {
+    const res = await request(app).patch("/api/tasks/999").send({ status: "Done" });
+    expect(res.status).toBe(404);
+  });
+});
