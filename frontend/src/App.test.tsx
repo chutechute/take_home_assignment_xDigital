@@ -20,11 +20,21 @@ const tasks: Task[] = [
     id: 1,
     title: "Profile page",
     status: "To-do",
+    skillsByAi: false,
     parentId: null,
     developer: null,
     skills,
     subtasks: [
-      { id: 2, title: "Upload API", status: "To-do", parentId: 1, developer: null, skills: [skills[1]], subtasks: [] },
+      {
+        id: 2,
+        title: "Upload API",
+        status: "To-do",
+        skillsByAi: false,
+        parentId: 1,
+        developer: null,
+        skills: [skills[1]],
+        subtasks: [],
+      },
     ],
   },
 ];
@@ -37,7 +47,8 @@ const fetchMock = vi.fn();
 beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockImplementation((url: string, options?: RequestInit) => {
-    if (options?.method === "PATCH") return json({ error: "Alice does not have the required skill(s): Backend" }, 422);
+    if (options?.method === "PATCH")
+      return json({ error: "Alice does not have the required skill(s): Backend" }, 422);
     if (options?.method === "POST") return json(tasks[0], 201);
     if (url === "/api/tasks") return json(tasks);
     if (url === "/api/developers") return json(developers);
@@ -66,7 +77,9 @@ describe("Task list page", () => {
   it("only offers developers with all the required skills", async () => {
     renderAt("/");
     const select = await screen.findByLabelText("Assignee of Profile page");
-    const names = within(select).getAllByRole("option").map((o) => o.textContent);
+    const names = within(select)
+      .getAllByRole("option")
+      .map((o) => o.textContent);
     expect(names).toEqual(["Unassigned", "Carol"]);
   });
 
@@ -102,7 +115,11 @@ describe("Create task page", () => {
       title: "Profile feature",
       skillIds: [1],
       subtasks: [
-        { title: "Profile page", skillIds: [], subtasks: [{ title: "Upload API", skillIds: [], subtasks: [] }] },
+        {
+          title: "Profile page",
+          skillIds: [],
+          subtasks: [{ title: "Upload API", skillIds: [], subtasks: [] }],
+        },
       ],
     });
     // After saving, the app goes back to the task list.

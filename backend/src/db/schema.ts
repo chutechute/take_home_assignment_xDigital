@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   developer_id INTEGER REFERENCES developers(id) ON DELETE SET NULL,
   -- Part 4: a subtask is just a task with a parent. NULL means top-level task.
   parent_id    INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
+  -- Part 5: true when the required skills were identified by the LLM, not the user.
+  skills_by_ai BOOLEAN NOT NULL DEFAULT false,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

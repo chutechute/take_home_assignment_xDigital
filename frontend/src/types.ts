@@ -21,6 +21,7 @@ export interface Task {
   parentId: number | null;
   developer: { id: number; name: string } | null;
   skills: Skill[];
+  skillsByAi: boolean; // true when the skills were identified by the LLM
   subtasks: Task[];
 }
 

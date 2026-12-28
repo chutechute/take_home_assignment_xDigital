@@ -1,4 +1,5 @@
 import { Router } from "express";
+import type { Logger } from "pino";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import type { Db } from "../db/pool.js";
@@ -6,6 +7,9 @@ import { HttpError, parseId } from "../errors.js";
 import type { SkillClassifier } from "../llm.js";
 
 export const STATUSES = ["To-do", "In Progress", "Done"] as const;
+
+// Guardrail: caps how many tasks (and so how many LLM calls) one request can create.
+export const MAX_TASKS_PER_REQUEST = 50;
 
 // ---------- Request validation ----------
 
@@ -43,6 +47,7 @@ export interface Task {
   parentId: number | null;
   developer: { id: number; name: string } | null;
   skills: { id: number; name: string }[];
+  skillsByAi: boolean;
   subtasks: Task[];
 }
 
@@ -55,7 +60,7 @@ const TASKS_SQL = `
     UNION
     SELECT t.id FROM tasks t JOIN subtree ON t.parent_id = subtree.id
   )
-  SELECT t.id, t.title, t.status, t.parent_id AS "parentId",
+  SELECT t.id, t.title, t.status, t.parent_id AS "parentId", t.skills_by_ai AS "skillsByAi",
          CASE WHEN d.id IS NULL THEN NULL
               ELSE json_build_object('id', d.id, 'name', d.name) END AS developer,
          COALESCE(json_agg(json_build_object('id', s.id, 'name', s.name) ORDER BY s.id)
@@ -90,6 +95,14 @@ async function getTaskTree(db: Db, id: number): Promise<Task | undefined> {
 
 // ---------- Creating tasks ----------
 
+/** A task ready to insert: skills are final, and we know whether the AI picked them. */
+interface PreparedTask {
+  title: string;
+  skillIds: number[];
+  skillsByAi: boolean;
+  subtasks: PreparedTask[];
+}
+
 /**
  * Part 5: fills in skillIds for every task in the tree that has none, by asking the LLM.
  * Calls run in parallel. If the LLM fails, the task is still created, just without skills.
@@ -98,36 +111,54 @@ async function fillMissingSkills(
   task: NewTaskInput,
   skills: { id: number; name: string }[],
   classify: SkillClassifier | undefined,
-): Promise<NewTaskInput> {
+  log: Logger,
+): Promise<PreparedTask> {
   let skillIds = task.skillIds ?? [];
-  if (skillIds.length === 0 && classify) {
-    try {
-      const names = await classify(task.title, skills.map((s) => s.name));
-      skillIds = skills.filter((s) => names.includes(s.name)).map((s) => s.id);
-    } catch (err) {
-      console.error(`Skill identification failed for "${task.title}":`, err);
+  let skillsByAi = false;
+  if (skillIds.length === 0) {
+    // Only the start of the title is logged, to keep log lines short.
+    const title = task.title.slice(0, 80);
+    if (!classify) {
+      log.warn({ title }, "LLM not configured: task saved without skills");
+    } else {
+      const started = Date.now();
+      try {
+        const names = await classify(
+          task.title,
+          skills.map((s) => s.name),
+        );
+        skillIds = skills.filter((s) => names.includes(s.name)).map((s) => s.id);
+        skillsByAi = skillIds.length > 0;
+        log.info({ title, skills: names, durationMs: Date.now() - started }, "LLM identified skills");
+      } catch (err) {
+        log.warn({ title, err, durationMs: Date.now() - started }, "LLM failed: task saved without skills");
+      }
     }
   }
   const subtasks = await Promise.all(
-    (task.subtasks ?? []).map((sub) => fillMissingSkills(sub, skills, classify)),
+    (task.subtasks ?? []).map((sub) => fillMissingSkills(sub, skills, classify, log)),
   );
-  return { ...task, skillIds, subtasks };
+  return { title: task.title, skillIds, skillsByAi, subtasks };
 }
 
 /** Inserts a task, its skills and (recursively) its subtasks. Returns the new id. */
-async function insertTask(client: PoolClient, task: NewTaskInput, parentId: number | null) {
+async function insertTask(client: PoolClient, task: PreparedTask, parentId: number | null) {
   const { rows } = await client.query(
-    "INSERT INTO tasks (title, parent_id) VALUES ($1, $2) RETURNING id",
-    [task.title, parentId],
+    "INSERT INTO tasks (title, parent_id, skills_by_ai) VALUES ($1, $2, $3) RETURNING id",
+    [task.title, parentId, task.skillsByAi],
   );
   const id: number = rows[0].id;
   for (const skillId of new Set(task.skillIds)) {
     await client.query("INSERT INTO task_skills (task_id, skill_id) VALUES ($1, $2)", [id, skillId]);
   }
-  for (const sub of task.subtasks ?? []) {
+  for (const sub of task.subtasks) {
     await insertTask(client, sub, id);
   }
   return id;
+}
+
+function countTasks(task: NewTaskInput): number {
+  return 1 + (task.subtasks ?? []).reduce((sum, sub) => sum + countTasks(sub), 0);
 }
 
 function collectSkillIds(task: NewTaskInput): number[] {
@@ -155,13 +186,16 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
   // Create a task, optionally with nested subtasks. New tasks start as "To-do", unassigned.
   router.post("/", async (req, res) => {
     const input = newTaskSchema.parse(req.body);
+    if (countTasks(input) > MAX_TASKS_PER_REQUEST) {
+      throw new HttpError(400, `At most ${MAX_TASKS_PER_REQUEST} tasks can be created at once`);
+    }
 
     const { rows: skills } = await db.query("SELECT id, name FROM skills ORDER BY id");
     const unknown = collectSkillIds(input).filter((id) => !skills.some((s) => s.id === id));
     if (unknown.length > 0) throw new HttpError(400, `Unknown skill id(s): ${unknown.join(", ")}`);
 
     // Call the LLM before opening the transaction, so a slow LLM doesn't hold a DB connection.
-    const withSkills = await fillMissingSkills(input, skills, classify);
+    const withSkills = await fillMissingSkills(input, skills, classify, req.log);
 
     // A transaction makes the whole tree save, or none of it.
     const client = await db.connect();
@@ -176,6 +210,7 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
     } finally {
       client.release();
     }
+    req.log.info({ taskId: id, taskCount: countTasks(input) }, "Task created");
     res.status(201).json(await getTaskTree(db, id));
   });
 
@@ -228,6 +263,7 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
        WHERE id = $1`,
       [id, status ?? null, developerId !== undefined, developerId ?? null],
     );
+    req.log.info({ taskId: id, status, developerId }, "Task updated");
     res.json(await getTaskTree(db, id));
   });
 

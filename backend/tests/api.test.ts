@@ -83,6 +83,7 @@ describe("creating tasks", () => {
   it("uses the LLM when no skills are given", async () => {
     const task = await createTask({ title: "Profile page backed by an API" });
     expect(task.skills.map((s: { name: string }) => s.name)).toEqual(["Frontend", "Backend"]);
+    expect(task.skillsByAi).toBe(true);
   });
 
   it("creates nested subtasks, and uses the LLM for each one without skills", async () => {
@@ -106,9 +107,29 @@ describe("creating tasks", () => {
     expect(list.body).toHaveLength(1); // only the top-level task; subtasks are nested
   });
 
+  it("does not mark skills picked by the user as AI", async () => {
+    const task = await createTask({ title: "Profile page", skillIds: [BACKEND] });
+    expect(task.skillsByAi).toBe(false);
+    expect(task.skills.map((s: { name: string }) => s.name)).toEqual(["Backend"]);
+  });
+
+  it("rejects requests with too many tasks", async () => {
+    const subtasks = Array.from({ length: 50 }, (_, i) => ({ title: `sub ${i}`, skillIds: [BACKEND] }));
+    const res = await request(app)
+      .post("/api/tasks")
+      .send({ title: "big", skillIds: [BACKEND], subtasks });
+    expect(res.status).toBe(400);
+  });
+
   it("rejects a missing title and unknown skills", async () => {
     expect((await request(app).post("/api/tasks").send({ title: " " })).status).toBe(400);
-    expect((await request(app).post("/api/tasks").send({ title: "x", skillIds: [99] })).status).toBe(400);
+    expect(
+      (
+        await request(app)
+          .post("/api/tasks")
+          .send({ title: "x", skillIds: [99] })
+      ).status,
+    ).toBe(400);
   });
 
   it("still creates the task when the LLM fails", async () => {
@@ -118,6 +139,7 @@ describe("creating tasks", () => {
     const res = await request(createApp(db, brokenLlm)).post("/api/tasks").send({ title: "Page" });
     expect(res.status).toBe(201);
     expect(res.body.skills).toEqual([]);
+    expect(res.body.skillsByAi).toBe(false);
   });
 });
 
@@ -161,12 +183,13 @@ describe("changing status", () => {
     const parent = await createTask({
       title: "parent",
       skillIds: [BACKEND],
-      subtasks: [{ title: "child", skillIds: [BACKEND], subtasks: [{ title: "grandchild", skillIds: [BACKEND] }] }],
+      subtasks: [
+        { title: "child", skillIds: [BACKEND], subtasks: [{ title: "grandchild", skillIds: [BACKEND] }] },
+      ],
     });
     const child = parent.subtasks[0];
     const grandchild = child.subtasks[0];
-    const patch = (id: number, status: string) =>
-      request(app).patch(`/api/tasks/${id}`).send({ status });
+    const patch = (id: number, status: string) => request(app).patch(`/api/tasks/${id}`).send({ status });
 
     expect((await patch(parent.id, "Done")).status).toBe(422);
     expect((await patch(child.id, "Done")).status).toBe(422);
