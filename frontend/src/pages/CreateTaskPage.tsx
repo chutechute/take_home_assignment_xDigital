@@ -40,7 +40,7 @@ export default function CreateTaskPage() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault(); // stop the browser from reloading the page
     if (hasEmptyTitle(draft)) {
-      setError("Every task and subtask needs a title.");
+      setError("Please enter a title for every task and subtask.");
       return;
     }
     setSaving(true);

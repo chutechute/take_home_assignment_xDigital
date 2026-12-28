@@ -16,7 +16,7 @@ export class HttpError extends Error {
 // an error with its stack trace. The client never sees internal details of a 500.
 export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   let status = 500;
-  let message = "Internal server error";
+  let message = "An unexpected error occurred. Please try again later.";
   if (err instanceof HttpError) {
     status = err.status;
     message = err.message;
@@ -26,7 +26,7 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   } else if (err?.type === "entity.parse.failed" || err?.type === "entity.too.large") {
     status = 400;
     message =
-      err.type === "entity.too.large" ? "Request body is too large" : "Request body is not valid JSON";
+      err.type === "entity.too.large" ? "The request is too large." : "The request body is not valid JSON.";
   }
 
   if (status === 500) req.log.error({ err }, "Unhandled error");
@@ -37,6 +37,6 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
 /** Parses a route id like "/tasks/:id", or throws 400. */
 export function parseId(value: string): number {
   const id = Number(value);
-  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, `Invalid id: ${value}`);
+  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, `Invalid ID: ${value}.`);
   return id;
 }

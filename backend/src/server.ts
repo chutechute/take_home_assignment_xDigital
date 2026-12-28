@@ -32,7 +32,9 @@ if (GROQ_API_KEY) {
 }
 const classify = GROQ_API_KEY ? createGroqClassifier(GROQ_API_KEY, GROQ_MODEL) : undefined;
 
-const server = createApp(db, classify).listen(PORT, () => {
+const CREATE_LIMIT_PER_MINUTE = Number(process.env.CREATE_LIMIT_PER_MINUTE ?? 10);
+
+const server = createApp(db, classify, { createLimitPerMinute: CREATE_LIMIT_PER_MINUTE }).listen(PORT, () => {
   logger.info({ port: PORT }, "API listening");
 });
 

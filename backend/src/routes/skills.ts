@@ -24,7 +24,7 @@ export function skillsRouter(db: Db): Router {
        GROUP BY s.id`,
       [parseId(req.params.id)],
     );
-    if (rows.length === 0) throw new HttpError(404, "Skill not found");
+    if (rows.length === 0) throw new HttpError(404, "Skill not found.");
     res.json(rows[0]);
   });
 

@@ -22,7 +22,7 @@ export interface NewTaskInput {
 
 const newTaskSchema: z.ZodType<NewTaskInput> = z.lazy(() =>
   z.object({
-    title: z.string().trim().min(1, "Title is required").max(500),
+    title: z.string().trim().min(1, "Please enter a title").max(500),
     skillIds: z.array(z.number().int().positive()).optional(),
     subtasks: z.array(newTaskSchema).optional(),
   }),
@@ -32,13 +32,13 @@ const newTaskSchema: z.ZodType<NewTaskInput> = z.lazy(() =>
 // developerId: null un-assigns the task. skillIds replaces the required skills.
 const updateTaskSchema = z
   .object({
-    title: z.string().trim().min(1, "Title is required").max(500).optional(),
-    skillIds: z.array(z.number().int().positive()).min(1, "Pick at least one skill").optional(),
+    title: z.string().trim().min(1, "Please enter a title").max(500).optional(),
+    skillIds: z.array(z.number().int().positive()).min(1, "Please select at least one skill").optional(),
     status: z.enum(STATUSES).optional(),
     developerId: z.number().int().positive().nullable().optional(),
   })
   .refine((body) => Object.values(body).some((value) => value !== undefined), {
-    message: "Provide at least one of title, skillIds, status or developerId",
+    message: "Please provide at least one change: title, skillIds, status or developerId",
   });
 
 // ---------- Reading tasks ----------
@@ -161,13 +161,8 @@ async function fillMissingSkills(
   // Nothing is saved, so the user can reword the title or pick the skills themselves.
   const flagged = needSkills.filter((_, i) => answers[i]?.suspicious).map((task) => task.title);
   if (flagged.length > 0) {
-    log.warn({ titles: flagged.map((t) => t.slice(0, 80)) }, "Possible prompt injection: request refused");
-    throw new HttpError(
-      422,
-      `${flagged.length === 1 ? "This title looks" : "These titles look"} like an instruction to the AI rather than a task: ${flagged
-        .map((t) => `"${t.slice(0, 120)}"`)
-        .join(", ")}. Please reword it, or pick the skills yourself.`,
-    );
+    log.warn({ titles: flagged.map((t) => t.slice(0, 80)) }, "Possible LLM attack: request refused");
+    throw new HttpError(422, invalidTitleMessage(flagged));
   }
 
   needSkills.forEach((task, i) => {
@@ -193,6 +188,36 @@ async function insertTask(client: PoolClient, task: PreparedTask, parentId: numb
   return id;
 }
 
+// Invisible characters can hide text from people while an LLM still reads it.
+// \p{Cf} = "format" characters (zero-width spaces, text-direction marks, ...) and
+// \p{Cc} = control characters, except tab and line breaks.
+const HIDDEN_CHARACTERS = /(?![\t\n\r])[\p{Cc}\p{Cf}]/u;
+
+/** The message for titles we refuse, naming each one. */
+function invalidTitleMessage(titles: string[]): string {
+  return titles.length === 1
+    ? `Unable to process the title ${quote(titles)}. It does not appear to be a valid task description. Please revise the title or select the required skills manually.`
+    : `Unable to process the titles ${quote(titles)}. They do not appear to be valid task descriptions. Please revise the titles or select the required skills manually.`;
+}
+
+/** Guardrail without the LLM: refuses titles with hidden or control characters. */
+function checkHiddenCharacters(titles: string[], log: Logger) {
+  const bad = titles.filter((t) => HIDDEN_CHARACTERS.test(t));
+  if (bad.length > 0) {
+    log.warn({ titles: bad.map((t) => t.slice(0, 80)) }, "Hidden characters in title: request refused");
+    throw new HttpError(422, invalidTitleMessage(bad));
+  }
+}
+
+/** Formats titles for a message: "A", "B" (long titles are shortened). */
+function quote(titles: string[]): string {
+  return titles.map((t) => `"${t.length > 120 ? `${t.slice(0, 117)}...` : t}"`).join(", ");
+}
+
+function allTitles(task: NewTaskInput): string[] {
+  return [task.title, ...(task.subtasks ?? []).flatMap(allTitles)];
+}
+
 function countTasks(task: NewTaskInput): number {
   return 1 + (task.subtasks ?? []).reduce((sum, sub) => sum + countTasks(sub), 0);
 }
@@ -215,7 +240,7 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
   // One task with all its subtasks.
   router.get("/:id", async (req, res) => {
     const task = await getTaskTree(db, parseId(req.params.id));
-    if (!task) throw new HttpError(404, "Task not found");
+    if (!task) throw new HttpError(404, "Task not found.");
     res.json(task);
   });
 
@@ -223,12 +248,16 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
   router.post("/", async (req, res) => {
     const input = newTaskSchema.parse(req.body);
     if (countTasks(input) > MAX_TASKS_PER_REQUEST) {
-      throw new HttpError(400, `At most ${MAX_TASKS_PER_REQUEST} tasks can be created at once`);
+      throw new HttpError(
+        400,
+        `A maximum of ${MAX_TASKS_PER_REQUEST} tasks can be created at once. Please split the request.`,
+      );
     }
+    checkHiddenCharacters(allTitles(input), req.log);
 
     const { rows: skills } = await db.query("SELECT id, name FROM skills ORDER BY id");
     const unknown = collectSkillIds(input).filter((id) => !skills.some((s) => s.id === id));
-    if (unknown.length > 0) throw new HttpError(400, `Unknown skill id(s): ${unknown.join(", ")}`);
+    if (unknown.length > 0) throw new HttpError(400, `Unknown skill ID(s): ${unknown.join(", ")}.`);
 
     // Call the LLM before opening the transaction, so a slow LLM doesn't hold a DB connection.
     const withSkills = await fillMissingSkills(input, skills, classify, req.log);
@@ -255,6 +284,7 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
   router.patch("/:id", async (req, res) => {
     const id = parseId(req.params.id);
     const { title, skillIds, status, developerId } = updateTaskSchema.parse(req.body);
+    if (title !== undefined) checkHiddenCharacters([title], req.log);
 
     const { rows } = await db.query(
       `SELECT t.id, t.status, t.developer_id, p.status AS parent_status
@@ -262,13 +292,13 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
        WHERE t.id = $1`,
       [id],
     );
-    if (rows.length === 0) throw new HttpError(404, "Task not found");
+    if (rows.length === 0) throw new HttpError(404, "Task not found.");
     const current = rows[0];
 
     if (skillIds) {
       const { rows: known } = await db.query("SELECT id FROM skills WHERE id = ANY($1)", [skillIds]);
       const unknown = skillIds.filter((sid) => !known.some((k) => k.id === sid));
-      if (unknown.length > 0) throw new HttpError(400, `Unknown skill id(s): ${unknown.join(", ")}`);
+      if (unknown.length > 0) throw new HttpError(400, `Unknown skill ID(s): ${unknown.join(", ")}.`);
     }
 
     // The assignee after this change must have every skill required after this change.
@@ -292,14 +322,17 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
       if (open.length > 0) {
         throw new HttpError(
           422,
-          `All subtasks must be Done first. Not done yet: ${open.map((r) => `"${r.title}"`).join(", ")}`,
+          `This task cannot be marked as Done until all of its subtasks are Done. Incomplete subtasks: ${quote(open.map((r) => r.title))}.`,
         );
       }
     }
 
     if (status !== undefined && status !== "Done" && current.parent_status === "Done") {
       // Keeps rule 4.2 true afterwards: a Done task never has an unfinished subtask.
-      throw new HttpError(422, "The parent task is Done. Reopen the parent task first.");
+      throw new HttpError(
+        422,
+        "This subtask cannot be reopened while its parent task is Done. Please reopen the parent task first.",
+      );
     }
 
     // A transaction, because changing skills touches two tables.
@@ -348,7 +381,7 @@ async function getTaskSkillIds(db: Db, taskId: number): Promise<number[]> {
 /** Throws unless the developer exists and has every one of the given skills. */
 async function checkDeveloperHasSkills(db: Db, developerId: number, skillIds: number[]) {
   const dev = await db.query("SELECT name FROM developers WHERE id = $1", [developerId]);
-  if (dev.rows.length === 0) throw new HttpError(400, `Developer ${developerId} not found`);
+  if (dev.rows.length === 0) throw new HttpError(400, `Developer ${developerId} was not found.`);
 
   const { rows: missing } = await db.query(
     `SELECT name FROM skills
@@ -360,7 +393,7 @@ async function checkDeveloperHasSkills(db: Db, developerId: number, skillIds: nu
   if (missing.length > 0) {
     throw new HttpError(
       422,
-      `${dev.rows[0].name} does not have the required skill(s): ${missing.map((r) => r.name).join(", ")}`,
+      `${dev.rows[0].name} cannot be assigned to this task. Missing required skill(s): ${missing.map((r) => r.name).join(", ")}.`,
     );
   }
 }

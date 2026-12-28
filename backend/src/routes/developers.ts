@@ -24,7 +24,7 @@ export function developersRouter(db: Db): Router {
   router.get("/:id", async (req, res) => {
     const id = parseId(req.params.id);
     const { rows } = await db.query(`${DEVELOPER_SQL} WHERE d.id = $1 GROUP BY d.id`, [id]);
-    if (rows.length === 0) throw new HttpError(404, "Developer not found");
+    if (rows.length === 0) throw new HttpError(404, "Developer not found.");
     const tasks = await db.query(
       'SELECT id, title, status, parent_id AS "parentId" FROM tasks WHERE developer_id = $1 ORDER BY id',
       [id],

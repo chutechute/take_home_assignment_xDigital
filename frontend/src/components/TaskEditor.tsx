@@ -48,7 +48,7 @@ export default function TaskEditor({ task, skills, onSave, onCancel }: Props) {
       <div className="skill-picker">
         <span className="field-label">Skills</span>
         <SkillPicker skills={skills} selected={skillIds} onChange={setSkillIds} />
-        {skillIds.length === 0 && <span className="muted">Pick at least one skill</span>}
+        {skillIds.length === 0 && <span className="muted">Please select at least one skill</span>}
       </div>
       <div className="editor-actions">
         <button type="button" className="button button-ghost" onClick={onCancel}>

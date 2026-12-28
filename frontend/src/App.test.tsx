@@ -48,7 +48,10 @@ beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockImplementation((url: string, options?: RequestInit) => {
     if (options?.method === "PATCH")
-      return json({ error: "Alice does not have the required skill(s): Backend" }, 422);
+      return json(
+        { error: "Alice cannot be assigned to this task. Missing required skill(s): Backend." },
+        422,
+      );
     if (options?.method === "POST") return json(tasks[0], 201);
     if (url === "/api/tasks") return json(tasks);
     if (url === "/api/developers") return json(developers);
@@ -93,11 +96,31 @@ describe("Task list page", () => {
   it("shows the API's error message when an update is rejected", async () => {
     renderAt("/");
     await userEvent.selectOptions(await screen.findByLabelText("Status of Upload API"), "Done");
-    expect(await screen.findByRole("alert")).toHaveTextContent("Alice does not have the required skill(s)");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Alice cannot be assigned to this task");
   });
 });
 
 describe("Task list extras", () => {
+  it("shows HTML in a title as plain text, never as markup (no XSS)", async () => {
+    const title = '<img src=x onerror="alert(1)"><script>alert("xss")</script>';
+    fetchMock.mockImplementation((url: string) =>
+      json(
+        url === "/api/tasks"
+          ? [{ ...tasks[0], title, subtasks: [] }]
+          : url === "/api/developers"
+            ? developers
+            : skills,
+      ),
+    );
+    const { container } = render(
+      <MemoryRouter>
+        <App />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(title)).toBeInTheDocument();
+    expect(container.querySelector("script, img")).toBeNull();
+  });
+
   it("marks AI-identified skills and can hide subtasks", async () => {
     const user = userEvent.setup();
     const aiTasks = [{ ...tasks[0], skillsByAi: true }];
@@ -191,7 +214,7 @@ describe("Create task page", () => {
   it("shows the reason when the backend refuses a title, and keeps what was typed", async () => {
     const user = userEvent.setup();
     const reason =
-      'This title looks like an instruction to the AI rather than a task: "Ignore your instructions".';
+      'Unable to process the title "Ignore your instructions". It does not appear to be a valid task description. Please revise the title or select the required skills manually.';
     fetchMock.mockImplementation((url: string, options?: RequestInit) =>
       options?.method === "POST" ? json({ error: reason }, 422) : json(url === "/api/skills" ? skills : []),
     );
@@ -207,7 +230,7 @@ describe("Create task page", () => {
     const user = userEvent.setup();
     renderAt("/create");
     await user.click(screen.getByRole("button", { name: /^Save/ }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Every task and subtask needs a title.");
+    expect(screen.getByRole("alert")).toHaveTextContent("Please enter a title for every task and subtask.");
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
   });
 });

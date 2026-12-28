@@ -1,4 +1,5 @@
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import type { Db } from "./db/pool.js";
 import { errorHandler } from "./errors.js";
 import { httpLogger } from "./logger.js";
@@ -7,14 +8,38 @@ import { developersRouter } from "./routes/developers.js";
 import { skillsRouter } from "./routes/skills.js";
 import { tasksRouter } from "./routes/tasks.js";
 
+export interface AppOptions {
+  /** Most task-creation requests one client (IP address) can make per minute. */
+  createLimitPerMinute?: number;
+}
+
 /**
  * Builds the Express app without starting it. The database and the LLM are passed in,
  * so tests can use a test database and a fake LLM.
  */
-export function createApp(db: Db, classify?: SkillClassifier) {
+export function createApp(db: Db, classify?: SkillClassifier, options: AppOptions = {}) {
   const app = express();
+  // nginx sits in front and adds the browser's address in X-Forwarded-For. Trusting one
+  // proxy hop makes req.ip that address, so the rate limit counts each user, not nginx.
+  app.set("trust proxy", 1);
   app.use(httpLogger); // logs every request with an id (see logger.ts)
   app.use(express.json({ limit: "100kb" }));
+
+  // Guardrail against flooding: creating tasks may call the LLM, whose free plan allows
+  // about 10 requests a minute in total, so one client can't use it all up.
+  const createLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: options.createLimitPerMinute ?? 10,
+    standardHeaders: "draft-8", // tells clients when they can retry
+    legacyHeaders: false,
+    handler: (req, res) => {
+      req.log.warn({ ip: req.ip }, "Rate limit reached: request refused");
+      res.status(429).json({
+        error: "Too many tasks have been created in a short time. Please wait a minute and try again.",
+      });
+    },
+  });
+  app.post("/api/tasks", createLimiter);
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
