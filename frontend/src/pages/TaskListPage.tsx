@@ -43,11 +43,11 @@ export default function TaskListPage() {
 
   const counts = countByStatus(tasks);
   const stats = [
-    { label: "All tasks", value: counts.all },
-    { label: "To-do", value: counts["To-do"] },
-    { label: "In progress", value: counts["In Progress"] },
-    { label: "Done", value: counts.Done },
-    { label: "Unassigned", value: counts.unassigned },
+    { label: "All tasks", value: counts.all, tone: "all" },
+    { label: "To-do", value: counts["To-do"], tone: "todo" },
+    { label: "In progress", value: counts["In Progress"], tone: "progress" },
+    { label: "Done", value: counts.Done, tone: "done" },
+    { label: "Unassigned", value: counts.unassigned, tone: "unassigned" },
   ];
 
   return (
@@ -64,9 +64,13 @@ export default function TaskListPage() {
 
       <div className="stats">
         {stats.map((stat) => (
-          <div key={stat.label} className="stat">
+          <div key={stat.label} className={`stat stat-${stat.tone}`}>
             <div className="stat-label">{stat.label}</div>
             <div className="stat-value">{stat.value}</div>
+            {/* Share of all tasks, as a thin bar under the number. */}
+            <div className="stat-bar" aria-hidden="true">
+              <span style={{ width: `${counts.all ? (stat.value / counts.all) * 100 : 0}%` }} />
+            </div>
           </div>
         ))}
       </div>
@@ -82,9 +86,17 @@ export default function TaskListPage() {
       )}
 
       {loading ? (
-        <p className="muted">Loading tasks…</p>
+        <div className="table skeleton" aria-busy="true">
+          <span className="visually-hidden">Loading tasks…</span>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="skeleton-row" aria-hidden="true" />
+          ))}
+        </div>
       ) : tasks.length === 0 ? (
         <div className="empty">
+          <span className="empty-mark" aria-hidden="true">
+            <Icon name="plus" />
+          </span>
           <p>No tasks yet.</p>
           <Link to="/create" className="button button-primary">
             Create your first task

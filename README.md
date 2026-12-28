@@ -277,7 +277,7 @@ Key components:
 - `TaskEditor` is the inline edit form, and `SkillPicker` the skill chips shared by the create and edit forms.
 - `SkillTags`, `Avatar` and `Icon` are small presentational components; `taskRules.ts` holds pure helpers (qualified developers, subtask progress, counts) that are easy to test.
 - `api.ts` wraps `fetch` and turns API errors into thrown `Error`s with the server's message.
-- Styling is one CSS file with design tokens (CSS variables) at the top; no CSS framework. Fonts (Inter, Space Grotesk) are bundled with `@fontsource`, so the app works offline.
+- Styling is one CSS file with design tokens (CSS variables) at the top; no CSS framework. Fonts (Inter, Space Grotesk) are bundled with `@fontsource`, so the app works offline. The colours follow the HTX palette from htx.gov.sg (purple `#5c068c`, lavender `#ba92d0`, pale lilac `#f9effe`, and logo cyan `#00ccff`), while status, AI and error colours are kept separate so they stay easy to tell apart. Animations are turned off when the system asks for reduced motion.
 - Accessibility: real `<select>`, `<button>` and checkbox inputs (skill chips are styled checkboxes), labels on every control, visible focus outlines, and `aria-expanded` on the collapse buttons.
 
 ## Coding practices
