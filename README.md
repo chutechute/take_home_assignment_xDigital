@@ -67,19 +67,21 @@ npm run dev
 ## Tests
 
 ```bash
-# Backend: needs a PostgreSQL test database (the tests drop and recreate the tables in it)
-createdb taskapp_test
-cd backend && npm test        # or set TEST_DATABASE_URL to point elsewhere
+# Backend: needs a PostgreSQL test database (the tests drop and recreate the tables in it).
+# With Docker, a throwaway one on port 5432:
+docker run -d --name taskapp-test-db -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=taskapp_test -p 5432:5432 postgres:17-alpine
+# or, with a local PostgreSQL: createdb taskapp_test
+cd backend && npm install && npm test   # or set TEST_DATABASE_URL to point elsewhere
 
 # Both: lint, format check and type check (the same checks CI runs)
 npm run lint && npm run format:check && npm run typecheck
 
 # Frontend: no backend needed (fetch is faked)
-cd frontend && npm test
+cd frontend && npm install && npm test
 ```
 
-- **Backend (35 tests):** integration tests call the real Express app with `supertest` against a real PostgreSQL database, with a fake LLM so they are fast and predictable. They cover reading skills and developers, creating nested tasks, LLM skill identification (including when the LLM fails), the assignment skill check, and the subtask "Done" rule. Unit tests check the Groq request and response parsing with `fetch` mocked, and that logs never contain secrets.
-- **Frontend (13 tests):** React Testing Library tests for listing tasks and subtasks, showing HTML in titles as plain text, showing why the backend refused a new task, filtering assignees by skill, disabling "Done", showing API errors, the AI badge, the unassigned count, collapsing subtasks, editing a task, switching pages without a reload, the AI disclaimer, and creating a task with nested subtasks.
+- **Backend (57 tests):** integration tests call the real Express app with `supertest` against a real PostgreSQL database, with a fake LLM so they are fast and predictable. They cover reading tasks, skills and developers (including 404s and invalid ids), creating nested tasks in order, input limits (title length, hidden characters, invalid JSON, too many tasks), LLM skill identification (including when the LLM fails or finds nothing), refusing prompt injection, SQL injection and HTML titles, the rate limit, editing, the assignment skill check (also when skills change), and the subtask "Done" and reopen rules. Unit tests check `buildTree`, the Groq request and response parsing with `fetch` mocked, and that logs never contain secrets.
+- **Frontend (26 tests):** unit tests for the assignee filter, subtask progress and summary counts, and React Testing Library tests for listing tasks and subtasks, showing HTML in titles as plain text, showing why the backend refused a new task, filtering assignees by skill, disabling "Done", showing API errors, the AI badge, the unassigned count, collapsing subtasks, editing a task (and cancelling, or being blocked with no skills), changing status and assignee, enabling "Done" once subtasks are Done, the empty state, a failed load, switching pages without a reload, the AI disclaimer, and creating a task with nested subtasks or removing one.
 
 ---
 
@@ -291,7 +293,7 @@ Each item below can be seen in the code.
 - **Consistent errors:** one error handler returns `{ "error": "..." }` with meaningful status codes (400, 404, 422, 500) and never leaks internal details.
 - **Observability:** structured logs with request ids (see Logging).
 - **Resilience:** LLM timeout and fallback, database health checks in Docker Compose, the frontend waits for a healthy backend, and graceful shutdown on `SIGTERM`.
-- **Automated tests:** 35 backend and 13 frontend tests (integration, unit and component).
+- **Automated tests:** 57 backend and 26 frontend tests (integration, unit and component).
 - **Code quality tooling:** oxlint for linting, Prettier for formatting (`.editorconfig` too), and `tsc` for type checks, with `npm run lint`, `format:check` and `typecheck` scripts.
 - **Continuous integration:** `.github/workflows/ci.yml` runs lint, format check, type check and tests (with a PostgreSQL service) on every push and pull request.
 - **Small, reproducible containers:** multi-stage Docker builds, `npm ci` from lock files, dependency install cached before the code is copied.

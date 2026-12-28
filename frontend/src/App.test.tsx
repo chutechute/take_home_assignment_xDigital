@@ -234,3 +234,88 @@ describe("Create task page", () => {
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
   });
 });
+
+describe("Changing status and assignee", () => {
+  function acceptPatches() {
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "PATCH") return json(tasks[0]);
+      return json(url === "/api/tasks" ? tasks : url === "/api/developers" ? developers : skills);
+    });
+  }
+  const patchBody = () =>
+    JSON.parse(fetchMock.mock.calls.find(([, options]) => options?.method === "PATCH")![1].body);
+
+  it("sends the new status", async () => {
+    acceptPatches();
+    renderAt("/");
+    await userEvent.selectOptions(await screen.findByLabelText("Status of Upload API"), "In Progress");
+    expect(patchBody()).toEqual({ status: "In Progress" });
+  });
+
+  it("sends the chosen developer, and null to unassign", async () => {
+    acceptPatches();
+    renderAt("/");
+    await userEvent.selectOptions(await screen.findByLabelText("Assignee of Upload API"), "Bob");
+    expect(patchBody()).toEqual({ developerId: 2 });
+
+    fetchMock.mockClear();
+    const assigned = [{ ...tasks[0], subtasks: [{ ...tasks[0].subtasks[0], developer: developers[1] }] }];
+    fetchMock.mockImplementation((url: string, options?: RequestInit) =>
+      options?.method === "PATCH"
+        ? json(tasks[0])
+        : json(url === "/api/tasks" ? assigned : url === "/api/developers" ? developers : skills),
+    );
+    await userEvent.selectOptions(screen.getByLabelText("Assignee of Upload API"), "Unassigned");
+    expect(patchBody()).toEqual({ developerId: null });
+  });
+
+  it("allows Done once every subtask is Done", async () => {
+    const finished = [{ ...tasks[0], subtasks: [{ ...tasks[0].subtasks[0], status: "Done" as const }] }];
+    fetchMock.mockImplementation((url: string) =>
+      json(url === "/api/tasks" ? finished : url === "/api/developers" ? developers : skills),
+    );
+    renderAt("/");
+    const select = await screen.findByLabelText("Status of Profile page");
+    expect(within(select).getByRole("option", { name: "Done" })).toBeEnabled();
+  });
+});
+
+describe("Other list states", () => {
+  it("shows an empty state with a link to create a task", async () => {
+    fetchMock.mockImplementation((url: string) =>
+      json(url === "/api/developers" ? developers : url === "/api/skills" ? skills : []),
+    );
+    renderAt("/");
+    expect(await screen.findByText("No tasks yet.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Create your first task" })).toHaveAttribute("href", "/create");
+  });
+
+  it("shows an error when the tasks can't be loaded", async () => {
+    fetchMock.mockImplementation(() =>
+      json({ error: "An unexpected error occurred. Please try again later." }, 500),
+    );
+    renderAt("/");
+    expect(await screen.findByRole("alert")).toHaveTextContent("An unexpected error occurred");
+  });
+
+  it("can't save an edit with no skills, and Cancel closes the editor", async () => {
+    const user = userEvent.setup();
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Edit Upload API" }));
+    const editor = screen.getByRole("form", { name: "Edit Upload API" });
+    await user.click(within(editor).getByRole("checkbox", { name: "Backend" }));
+    expect(within(editor).getByRole("button", { name: "Save changes" })).toBeDisabled();
+    await user.click(within(editor).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form", { name: "Edit Upload API" })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
+  });
+
+  it("removes a subtask from the create form", async () => {
+    const user = userEvent.setup();
+    renderAt("/create");
+    await user.click(screen.getByRole("button", { name: "Add subtask" }));
+    expect(screen.getByLabelText("Title of task 1.1")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove subtask 1.1" }));
+    expect(screen.queryByLabelText("Title of task 1.1")).not.toBeInTheDocument();
+  });
+});
