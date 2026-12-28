@@ -71,28 +71,30 @@ export default function TaskListPage() {
 
   return (
     <>
-      <div className="page-header">
-        <div>
-          <h1>Tasks</h1>
-          <p className="subtitle">Assign work to developers with the right skills.</p>
-        </div>
-        <Link to="/create" className="button button-primary">
-          <Icon name="plus" /> New task
-        </Link>
-      </div>
-
-      <div className="stats">
-        {stats.map((stat) => (
-          <div key={stat.label} className={`stat stat-${stat.tone}`}>
-            <div className="stat-label">{stat.label}</div>
-            <div className="stat-value">{stat.value}</div>
-            {/* Share of all tasks, as a thin bar under the number. */}
-            <div className="stat-bar" aria-hidden="true">
-              <span style={{ width: `${counts.all ? (stat.value / counts.all) * 100 : 0}%` }} />
-            </div>
+      <section className="hero">
+        <div className="page-header">
+          <div>
+            <h1>Tasks</h1>
+            <p className="subtitle">Assign work to developers with the right skills.</p>
           </div>
-        ))}
-      </div>
+          <Link to="/create" className="button button-primary">
+            <Icon name="plus" /> New task
+          </Link>
+        </div>
+
+        <div className="stats">
+          {stats.map((stat) => (
+            <div key={stat.label} className={`stat stat-${stat.tone}`}>
+              <div className="stat-label">{stat.label}</div>
+              <div className="stat-value">{stat.value}</div>
+              {/* Share of all tasks, as a thin bar under the number. */}
+              <div className="stat-bar" aria-hidden="true">
+                <span style={{ width: `${counts.all ? (stat.value / counts.all) * 100 : 0}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {error && (
         <div role="alert" className="alert">
