@@ -71,7 +71,8 @@ describe("Task list page", () => {
     renderAt("/");
     expect(await screen.findByText("Profile page")).toBeInTheDocument();
     expect(screen.getByText("Upload API")).toBeInTheDocument();
-    expect(screen.getByText("Frontend, Backend")).toBeInTheDocument();
+    // Summary cards count subtasks too: 2 tasks, both To-do.
+    expect(screen.getByText("All tasks").nextSibling).toHaveTextContent("2");
   });
 
   it("only offers developers with all the required skills", async () => {
@@ -86,13 +87,37 @@ describe("Task list page", () => {
   it("does not allow Done while a subtask is not Done", async () => {
     renderAt("/");
     const select = await screen.findByLabelText("Status of Profile page");
-    expect(within(select).getByRole("option", { name: "Done" })).toBeDisabled();
+    expect(within(select).getByRole("option", { name: "Done (finish subtasks first)" })).toBeDisabled();
   });
 
   it("shows the API's error message when an update is rejected", async () => {
     renderAt("/");
     await userEvent.selectOptions(await screen.findByLabelText("Status of Upload API"), "Done");
     expect(await screen.findByRole("alert")).toHaveTextContent("Alice does not have the required skill(s)");
+  });
+});
+
+describe("Task list extras", () => {
+  it("marks AI-identified skills and can hide subtasks", async () => {
+    const user = userEvent.setup();
+    const aiTasks = [{ ...tasks[0], skillsByAi: true }];
+    fetchMock.mockImplementation((url: string) =>
+      json(url === "/api/tasks" ? aiTasks : url === "/api/developers" ? developers : skills),
+    );
+    renderAt("/");
+    expect(await screen.findByTitle("Skills identified by AI")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Hide subtasks of Profile page" }));
+    expect(screen.queryByText("Upload API")).not.toBeInTheDocument();
+  });
+
+  it("switches pages inside the app, without reloading (single-page app)", async () => {
+    const user = userEvent.setup();
+    renderAt("/");
+    await user.click(await screen.findByRole("link", { name: "New task" }));
+    expect(screen.getByRole("heading", { name: "Create task" })).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "Tasks" }));
+    expect(await screen.findByRole("heading", { name: "Tasks" })).toBeInTheDocument();
   });
 });
 
@@ -103,12 +128,12 @@ describe("Create task page", () => {
 
     await user.type(screen.getByLabelText("Title of task 1"), "Profile feature");
     await user.click(await screen.findByRole("checkbox", { name: "Frontend" }));
-    await user.click(screen.getByRole("button", { name: "Add Subtask" }));
+    await user.click(screen.getByRole("button", { name: "Add subtask" }));
     await user.type(screen.getByLabelText("Title of task 1.1"), "Profile page");
-    // The second "Add Subtask" button belongs to subtask 1.1.
-    await user.click(screen.getAllByRole("button", { name: "Add Subtask" })[1]);
+    // The second "Add subtask" button belongs to subtask 1.1.
+    await user.click(screen.getAllByRole("button", { name: "Add subtask" })[1]);
     await user.type(screen.getByLabelText("Title of task 1.1.1"), "Upload API");
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(screen.getByRole("button", { name: /^Save/ }));
 
     const post = fetchMock.mock.calls.find(([, options]) => options?.method === "POST");
     expect(JSON.parse(post![1].body)).toEqual({
@@ -129,7 +154,7 @@ describe("Create task page", () => {
   it("does not submit when a title is empty", async () => {
     const user = userEvent.setup();
     renderAt("/create");
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(screen.getByRole("button", { name: /^Save/ }));
     expect(screen.getByRole("alert")).toHaveTextContent("Every task and subtask needs a title.");
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
   });

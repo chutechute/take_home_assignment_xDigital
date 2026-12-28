@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { newDraft, type DraftTask } from "../components/draftTask";
+import Icon from "../components/Icon";
 import TaskFormNode from "../components/TaskFormNode";
 import type { NewTask, Skill } from "../types";
 
@@ -12,6 +13,11 @@ function toNewTask({ title, skillIds, subtasks }: DraftTask): NewTask {
 
 function hasEmptyTitle(draft: DraftTask): boolean {
   return draft.title.trim() === "" || draft.subtasks.some(hasEmptyTitle);
+}
+
+/** Every draft in the tree, the root included. */
+function flatten(draft: DraftTask): DraftTask[] {
+  return [draft, ...draft.subtasks.flatMap(flatten)];
 }
 
 export default function CreateTaskPage() {
@@ -27,6 +33,9 @@ export default function CreateTaskPage() {
       .then(setSkills)
       .catch((err: Error) => setError(err.message));
   }, []);
+
+  const all = flatten(draft);
+  const aiCount = all.filter((d) => d.skillIds.length === 0).length;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault(); // stop the browser from reloading the page
@@ -46,21 +55,45 @@ export default function CreateTaskPage() {
   }
 
   return (
-    <section className="card">
-      <h1>Create Task(s)</h1>
-      <form onSubmit={handleSubmit}>
+    <form className="create-layout" onSubmit={handleSubmit}>
+      <div className="create-main">
+        <h1>Create task</h1>
+        <p className="subtitle">Break big work into subtasks. Leave skills empty and AI will suggest them.</p>
         <TaskFormNode draft={draft} label="1" skills={skills} onChange={setDraft} />
+      </div>
+
+      <aside className="summary">
+        <h2>Summary</h2>
+        <dl>
+          <div>
+            <dt>Tasks</dt>
+            <dd>1</dd>
+          </div>
+          <div>
+            <dt>Subtasks</dt>
+            <dd>{all.length - 1}</dd>
+          </div>
+          <div>
+            <dt>Skills by AI</dt>
+            <dd className="ai-count">{aiCount}</dd>
+          </div>
+        </dl>
+        <p className="footnote">
+          New tasks start as To-do and unassigned. Assign developers from the task list.
+        </p>
         {error && (
-          <p role="alert" className="error">
-            {error}
-          </p>
+          <div role="alert" className="alert">
+            <Icon name="alert" size={18} />
+            <span>{error}</span>
+          </div>
         )}
-        <div className="actions">
-          <button type="submit" disabled={saving}>
-            {saving ? "Saving…" : "Save"}
-          </button>
-        </div>
-      </form>
-    </section>
+        <button type="submit" className="button button-primary button-block" disabled={saving}>
+          {saving ? "Saving…" : `Save ${all.length} ${all.length === 1 ? "task" : "tasks"}`}
+        </button>
+        <Link to="/" className="button button-ghost button-block">
+          Cancel
+        </Link>
+      </aside>
+    </form>
   );
 }

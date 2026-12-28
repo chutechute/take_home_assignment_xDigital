@@ -78,7 +78,7 @@ cd frontend && npm test
 ```
 
 - **Backend (25 tests):** integration tests call the real Express app with `supertest` against a real PostgreSQL database, with a fake LLM so they are fast and predictable. They cover reading skills and developers, creating nested tasks, LLM skill identification (including when the LLM fails), the assignment skill check, and the subtask "Done" rule. Unit tests check the Gemini request and response parsing with `fetch` mocked, and that logs never contain secrets.
-- **Frontend (6 tests):** React Testing Library tests for listing tasks and subtasks, filtering assignees by skill, disabling "Done", showing API errors, and creating a task with nested subtasks.
+- **Frontend (8 tests):** React Testing Library tests for listing tasks and subtasks, filtering assignees by skill, disabling "Done", showing API errors, the AI badge, collapsing subtasks, switching pages without a reload, and creating a task with nested subtasks.
 
 ---
 
@@ -243,16 +243,19 @@ Base URL: `http://localhost:3000/api` (through nginx) or `http://localhost:8000/
 
 ## Frontend
 
-Two pages in a single-page app (React Router):
+A **single-page application** (React Router): the browser loads the app once, and moving between the Task List and Create pages swaps React components without a page reload. Opening or refreshing `/create` directly also works, because nginx sends `index.html` for every non-API path and React Router shows the right page.
 
-- **Tasks (`/`)**: a table of all tasks, with subtasks indented under their parent. Status and assignee are dropdowns that save immediately. The assignee list only shows developers who have all the required skills, and "Done" is disabled until every subtask is Done. If the backend rejects a change, its error message is shown.
-- **Create Task (`/create`)**: a form for the task title and skills. **Add Subtask** adds a nested form, and every subtask has its own Add Subtask button, so subtasks can be nested to any depth. If no skill is ticked, the form says the AI will identify them.
+- **Tasks (`/`)**: summary cards (counts by status, subtasks included), then a table of all tasks with subtasks indented under their parent and collapsible. Tasks with subtasks show a progress bar. Skills are coloured tags, with an **AI** badge when the LLM identified them. Status and assignee are dropdowns that save straight away. The assignee list only shows developers who have all the required skills, and "Done" is disabled until every subtask is Done. If the backend still rejects a change, its message is shown in a banner.
+- **Create (`/create`)**: a card for the task, with **Add subtask** on every card, so subtasks nest to any depth (joined by connector lines). Skills are toggle chips; when none is picked, the card says the AI will pick them. A summary panel counts tasks, subtasks and how many will use AI, and the Save button says how many tasks will be created.
 
 Key components:
 
-- `TaskRow` renders one task row and then renders itself for each subtask (recursion), with deeper indentation.
+- `TaskRow` renders one task row and then renders itself for each subtask (recursion), with deeper indentation. It keeps its own expanded/collapsed state.
 - `TaskFormNode` renders the form for one task and then renders itself for each subtask. The whole draft tree lives in `CreateTaskPage`'s state. A child sends its updated version up through `onChange`, and the parent replaces that child in its `subtasks` list (immutable updates, so React re-renders correctly).
+- `SkillTags`, `Avatar` and `Icon` are small presentational components; `taskRules.ts` holds pure helpers (qualified developers, subtask progress, counts) that are easy to test.
 - `api.ts` wraps `fetch` and turns API errors into thrown `Error`s with the server's message.
+- Styling is one CSS file with design tokens (CSS variables) at the top; no CSS framework. Fonts (Inter, Space Grotesk) are bundled with `@fontsource`, so the app works offline.
+- Accessibility: real `<select>`, `<button>` and checkbox inputs (skill chips are styled checkboxes), labels on every control, visible focus outlines, and `aria-expanded` on the collapse buttons.
 
 ## Coding practices
 
@@ -267,7 +270,7 @@ Each item below can be seen in the code.
 - **Consistent errors:** one error handler returns `{ "error": "..." }` with meaningful status codes (400, 404, 422, 500) and never leaks internal details.
 - **Observability:** structured logs with request ids (see Logging).
 - **Resilience:** LLM timeout and fallback, database health checks in Docker Compose, the frontend waits for a healthy backend, and graceful shutdown on `SIGTERM`.
-- **Automated tests:** 25 backend and 6 frontend tests (integration, unit and component).
+- **Automated tests:** 25 backend and 8 frontend tests (integration, unit and component).
 - **Code quality tooling:** oxlint for linting, Prettier for formatting (`.editorconfig` too), and `tsc` for type checks, with `npm run lint`, `format:check` and `typecheck` scripts.
 - **Continuous integration:** `.github/workflows/ci.yml` runs lint, format check, type check and tests (with a PostgreSQL service) on every push and pull request.
 - **Small, reproducible containers:** multi-stage Docker builds, `npm ci` from lock files, dependency install cached before the code is copied.

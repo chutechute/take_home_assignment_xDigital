@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
+import Icon from "../components/Icon";
 import TaskRow from "../components/TaskRow";
+import { countByStatus } from "../taskRules";
 import type { Developer, Status, Task } from "../types";
 
 export default function TaskListPage() {
@@ -32,37 +34,68 @@ export default function TaskListPage() {
     }
   }
 
-  if (loading) return <p>Loading…</p>;
+  const counts = countByStatus(tasks);
+  const stats = [
+    { label: "All tasks", value: counts.all },
+    { label: "To-do", value: counts["To-do"] },
+    { label: "In progress", value: counts["In Progress"] },
+    { label: "Done", value: counts.Done },
+  ];
 
   return (
-    <section className="card">
-      <h1>Tasks</h1>
+    <>
+      <div className="page-header">
+        <div>
+          <h1>Tasks</h1>
+          <p className="subtitle">Assign work to developers with the right skills.</p>
+        </div>
+        <Link to="/create" className="button button-primary">
+          <Icon name="plus" /> New task
+        </Link>
+      </div>
+
+      <div className="stats">
+        {stats.map((stat) => (
+          <div key={stat.label} className="stat">
+            <div className="stat-label">{stat.label}</div>
+            <div className="stat-value">{stat.value}</div>
+          </div>
+        ))}
+      </div>
+
       {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
+        <div role="alert" className="alert">
+          <Icon name="alert" size={18} />
+          <span>{error}</span>
+          <button type="button" className="alert-close" aria-label="Dismiss" onClick={() => setError("")}>
+            <Icon name="close" size={14} />
+          </button>
+        </div>
       )}
-      {tasks.length === 0 ? (
-        <p>
-          No tasks yet. <Link to="/create">Create one</Link>.
-        </p>
+
+      {loading ? (
+        <p className="muted">Loading tasks…</p>
+      ) : tasks.length === 0 ? (
+        <div className="empty">
+          <p>No tasks yet.</p>
+          <Link to="/create" className="button button-primary">
+            Create your first task
+          </Link>
+        </div>
       ) : (
-        <table className="task-table">
-          <thead>
-            <tr>
-              <th>Task Title</th>
-              <th>Skills</th>
-              <th>Status</th>
-              <th>Assignee</th>
-            </tr>
-          </thead>
-          <tbody>
-            {tasks.map((task) => (
-              <TaskRow key={task.id} task={task} depth={0} developers={developers} onUpdate={update} />
-            ))}
-          </tbody>
-        </table>
+        <div className="table" role="table" aria-label="Tasks">
+          <div className="task-row table-head" role="row">
+            <div role="columnheader">Task</div>
+            <div role="columnheader">Skills</div>
+            <div role="columnheader">Status</div>
+            <div role="columnheader">Assignee</div>
+          </div>
+          {tasks.map((task) => (
+            <TaskRow key={task.id} task={task} depth={0} developers={developers} onUpdate={update} />
+          ))}
+        </div>
       )}
-    </section>
+      <p className="footnote">The assignee menu only lists developers who have every required skill.</p>
+    </>
   );
 }

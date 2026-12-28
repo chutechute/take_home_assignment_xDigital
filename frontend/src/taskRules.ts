@@ -6,3 +6,27 @@ export function qualifiedDevelopers(task: Task, developers: Developer[]): Develo
     task.skills.every((needed) => dev.skills.some((has) => has.id === needed.id)),
   );
 }
+
+/** Counts all subtasks at every depth, and how many of them are Done. */
+export function subtaskProgress(task: Task): { done: number; total: number } {
+  let done = 0;
+  let total = 0;
+  for (const sub of task.subtasks) {
+    const inner = subtaskProgress(sub);
+    total += 1 + inner.total;
+    done += (sub.status === "Done" ? 1 : 0) + inner.done;
+  }
+  return { done, total };
+}
+
+/** Counts every task (subtasks included) by status, for the summary cards. */
+export function countByStatus(tasks: Task[]): Record<string, number> {
+  const counts: Record<string, number> = { all: 0, "To-do": 0, "In Progress": 0, Done: 0 };
+  const visit = (task: Task) => {
+    counts.all += 1;
+    counts[task.status] += 1;
+    task.subtasks.forEach(visit);
+  };
+  tasks.forEach(visit);
+  return counts;
+}

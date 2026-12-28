@@ -1,6 +1,10 @@
+import { useState } from "react";
+import { qualifiedDevelopers, subtaskProgress } from "../taskRules";
 import type { Developer, Status, Task } from "../types";
 import { STATUSES } from "../types";
-import { qualifiedDevelopers } from "../taskRules";
+import Avatar from "./Avatar";
+import Icon from "./Icon";
+import SkillTags from "./SkillTags";
 
 interface Props {
   task: Task;
@@ -9,20 +13,61 @@ interface Props {
   onUpdate: (taskId: number, changes: { status?: Status; developerId?: number | null }) => void;
 }
 
-/** One table row for a task, followed by rows for its subtasks (rendered recursively). */
+const STATUS_CLASS: Record<Status, string> = {
+  "To-do": "status-todo",
+  "In Progress": "status-progress",
+  Done: "status-done",
+};
+
+/** One row for a task, followed by rows for its subtasks (rendered recursively). */
 export default function TaskRow({ task, depth, developers, onUpdate }: Props) {
+  const [expanded, setExpanded] = useState(true);
+  const hasSubtasks = task.subtasks.length > 0;
+  const progress = subtaskProgress(task);
   const allSubtasksDone = task.subtasks.every((sub) => sub.status === "Done");
 
   return (
     <>
-      <tr>
-        <td style={{ paddingLeft: `${0.75 + depth * 1.5}rem` }}>
-          {depth > 0 && <span className="subtask-mark">↳ </span>}
-          {task.title}
-        </td>
-        <td>{task.skills.length ? task.skills.map((s) => s.name).join(", ") : "—"}</td>
-        <td>
+      <div className={`task-row ${depth > 0 ? "is-subtask" : ""}`} role="row">
+        <div className="cell-title" role="cell" style={{ paddingLeft: `${depth * 26}px` }}>
+          {hasSubtasks ? (
+            <button
+              type="button"
+              className="expander"
+              aria-expanded={expanded}
+              aria-label={`${expanded ? "Hide" : "Show"} subtasks of ${task.title}`}
+              onClick={() => setExpanded(!expanded)}
+            >
+              <Icon name={expanded ? "chevronDown" : "chevronRight"} size={14} />
+            </button>
+          ) : (
+            <span className="expander-spacer">{depth > 0 ? "↳" : ""}</span>
+          )}
+          <div>
+            <div className="task-title">{task.title}</div>
+            {hasSubtasks && (
+              <div className="progress">
+                <div className="progress-track">
+                  <div
+                    className="progress-fill"
+                    style={{ width: `${(progress.done / progress.total) * 100}%` }}
+                  />
+                </div>
+                <span>
+                  {progress.done} of {progress.total} subtasks done
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div role="cell">
+          <SkillTags skills={task.skills} byAi={task.skillsByAi} />
+        </div>
+
+        <div role="cell">
           <select
+            className={`pill-select ${STATUS_CLASS[task.status]}`}
             aria-label={`Status of ${task.title}`}
             value={task.status}
             onChange={(e) => onUpdate(task.id, { status: e.target.value as Status })}
@@ -34,13 +79,16 @@ export default function TaskRow({ task, depth, developers, onUpdate }: Props) {
                 // Matches the backend rule: Done only when every subtask is Done.
                 disabled={status === "Done" && !allSubtasksDone}
               >
-                {status}
+                {status === "Done" && !allSubtasksDone ? "Done (finish subtasks first)" : status}
               </option>
             ))}
           </select>
-        </td>
-        <td>
+        </div>
+
+        <div role="cell" className="cell-assignee">
+          <Avatar id={task.developer?.id} name={task.developer?.name} />
           <select
+            className="plain-select"
             aria-label={`Assignee of ${task.title}`}
             value={task.developer?.id ?? ""}
             onChange={(e) =>
@@ -54,11 +102,13 @@ export default function TaskRow({ task, depth, developers, onUpdate }: Props) {
               </option>
             ))}
           </select>
-        </td>
-      </tr>
-      {task.subtasks.map((sub) => (
-        <TaskRow key={sub.id} task={sub} depth={depth + 1} developers={developers} onUpdate={onUpdate} />
-      ))}
+        </div>
+      </div>
+
+      {expanded &&
+        task.subtasks.map((sub) => (
+          <TaskRow key={sub.id} task={sub} depth={depth + 1} developers={developers} onUpdate={onUpdate} />
+        ))}
     </>
   );
 }
