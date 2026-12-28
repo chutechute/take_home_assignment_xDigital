@@ -426,3 +426,16 @@ describe("Team panel", () => {
     expect(screen.getByLabelText("Filter by assignee")).toHaveValue("");
   });
 });
+
+describe("Dark mode", () => {
+  it("switches theme and remembers the choice", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("taskboard-theme", "light");
+    renderAt("/");
+    await user.click(screen.getByRole("button", { name: "Switch to dark mode" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem("taskboard-theme")).toBe("dark");
+    expect(screen.getByRole("button", { name: "Switch to light mode" })).toBeInTheDocument();
+    localStorage.removeItem("taskboard-theme");
+  });
+});
