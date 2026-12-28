@@ -12,18 +12,26 @@ export class HttpError extends Error {
 }
 
 /** Turns thrown errors into JSON responses: { error: "..." }. */
-export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
+// Client errors are logged as warnings with the reason; anything else is a bug, logged as
+// an error with its stack trace. The client never sees internal details of a 500.
+export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
+  let status = 500;
+  let message = "Internal server error";
   if (err instanceof HttpError) {
-    res.status(err.status).json({ error: err.message });
+    status = err.status;
+    message = err.message;
   } else if (err instanceof ZodError) {
-    const message = err.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ");
-    res.status(400).json({ error: message });
-  } else if (err?.type === "entity.parse.failed") {
-    res.status(400).json({ error: "Request body is not valid JSON" });
-  } else {
-    console.error(err);
-    res.status(500).json({ error: "Internal server error" });
+    status = 400;
+    message = err.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ");
+  } else if (err?.type === "entity.parse.failed" || err?.type === "entity.too.large") {
+    status = 400;
+    message =
+      err.type === "entity.too.large" ? "Request body is too large" : "Request body is not valid JSON";
   }
+
+  if (status === 500) req.log.error({ err }, "Unhandled error");
+  else req.log.warn({ status, reason: message }, "Request rejected");
+  res.status(status).json({ error: message });
 };
 
 /** Parses a route id like "/tasks/:id", or throws 400. */

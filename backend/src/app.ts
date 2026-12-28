@@ -1,6 +1,7 @@
 import express from "express";
 import type { Db } from "./db/pool.js";
 import { errorHandler } from "./errors.js";
+import { httpLogger } from "./logger.js";
 import type { SkillClassifier } from "./llm.js";
 import { developersRouter } from "./routes/developers.js";
 import { skillsRouter } from "./routes/skills.js";
@@ -12,7 +13,8 @@ import { tasksRouter } from "./routes/tasks.js";
  */
 export function createApp(db: Db, classify?: SkillClassifier) {
   const app = express();
-  app.use(express.json());
+  app.use(httpLogger); // logs every request with an id (see logger.ts)
+  app.use(express.json({ limit: "100kb" }));
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
