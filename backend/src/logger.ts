@@ -34,6 +34,8 @@ export const logger = pino({
  */
 export const httpLogger = pinoHttp({
   logger,
+  // The Docker health check calls /api/health every few seconds; don't fill the logs with it.
+  autoLogging: { ignore: (req) => req.url === "/api/health" },
   genReqId: (req, res) => {
     const incoming = req.headers["x-request-id"];
     const id = typeof incoming === "string" && incoming.length <= 100 ? incoming : randomUUID();
