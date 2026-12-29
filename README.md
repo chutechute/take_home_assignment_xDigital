@@ -87,6 +87,27 @@ cd frontend && npm install && npm test
 
 ## System design
 
+### Layered framework (top down)
+
+Each layer only talks to the one below it. A request starts with the user, goes through the React app and nginx to the Express API, where the business rules decide what happens, and only then reaches PostgreSQL or the Groq LLM. The right-hand column is cross-cutting: it applies to every layer.
+
+```mermaid
+block-beta
+  columns 5
+  U["1. Users: a reviewer in a browser, on the Task List and Create Task pages"]:4
+  X1["Cross-cutting"]
+  PL["2. Presentation<br/>React SPA"] P1["Pages<br/>TaskListPage<br/>CreateTaskPage"] P2["Components<br/>TaskRow, TaskEditor<br/>TaskBoard, FilterBar"] P3["Client logic and API client<br/>taskRules, filters, theme<br/>api.ts"] XS["Security<br/>input validation<br/>rate limits<br/>LLM guardrails<br/>React escaping<br/>parameterised SQL"]
+  EL["3. Edge<br/>nginx"] E1["Serves the SPA<br/>index.html fallback<br/>asset caching"]:2 E2["Reverse proxy<br/>/api to backend<br/>one origin, no CORS"] XO["Observability<br/>pino logs<br/>request ids<br/>API key redacted"]
+  AL["4. API<br/>Express"] A1["Middleware<br/>logs, body limit<br/>rate limit"] A2["Routes and validation<br/>tasks, developers, skills<br/>zod, hidden characters"] A3["Error handler<br/>400, 404, 422<br/>safe 500"] XQ["Quality<br/>strict TypeScript<br/>oxlint, prettier<br/>107 tests, CI"]
+  DL["5. Domain<br/>business rules"] D1["Assignment<br/>needs every<br/>required skill"] D2["Status<br/>Done only when<br/>subtasks are Done"] D3["AI skill picking<br/>one batched call<br/>suspicious refused"] XC["Configuration<br/>.env, key stays<br/>on the server"]
+  SL["6. Data and<br/>integration"] S1[("PostgreSQL<br/>5 tables, recursive CTEs<br/>transactions")]:2 S2["Groq LLM<br/>strict JSON schema<br/>15 s timeout"] space
+  IL["7. Infrastructure<br/>Docker Compose"] I1["db, backend and frontend containers, health checks set the start order"]:3 space
+  classDef layer fill:#5c068c,color:#fff,stroke:#5c068c
+  classDef cross fill:#f9effe,stroke:#ba92d0,color:#222
+  class PL,EL,AL,DL,SL,IL layer
+  class X1,XS,XO,XQ,XC cross
+```
+
 ### Architecture
 
 ```mermaid
