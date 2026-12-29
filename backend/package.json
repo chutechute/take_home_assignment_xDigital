@@ -11,7 +11,7 @@
     "start": "node dist/server.js",
     "test": "vitest run",
     "lint": "oxlint",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

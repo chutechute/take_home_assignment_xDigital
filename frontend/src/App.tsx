@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { NavLink, Route, Routes } from "react-router";
+import { Link, NavLink, Route, Routes } from "react-router";
 import Icon from "./components/Icon";
 import CreateTaskPage from "./pages/CreateTaskPage";
 import TaskListPage from "./pages/TaskListPage";
@@ -39,6 +39,17 @@ export default function App() {
         <Routes>
           <Route path="/" element={<TaskListPage />} />
           <Route path="/create" element={<CreateTaskPage />} />
+          <Route
+            path="*"
+            element={
+              <div className="empty">
+                <p>This page doesn't exist.</p>
+                <Link to="/" className="button button-primary">
+                  Go to the task list
+                </Link>
+              </div>
+            }
+          />
         </Routes>
       </main>
     </>

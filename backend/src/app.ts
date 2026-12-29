@@ -9,7 +9,8 @@ import { skillsRouter } from "./routes/skills.js";
 import { tasksRouter } from "./routes/tasks.js";
 
 export interface AppOptions {
-  /** Most task-creation requests one client (IP address) can make per minute. */
+  /** Most requests that may call the LLM (creating tasks or subtasks, or an edit that asks
+   *  the AI to pick skills) one client (IP address) can make per minute. */
   createLimitPerMinute?: number;
 }
 
@@ -25,9 +26,11 @@ export function createApp(db: Db, classify?: SkillClassifier, options: AppOption
   app.use(httpLogger); // logs every request with an id (see logger.ts)
   app.use(express.json({ limit: "100kb" }));
 
-  // Guardrail against flooding: creating tasks may call the LLM, whose free plan allows
-  // about 10 requests a minute in total, so one client can't use it all up.
-  const createLimiter = rateLimit({
+  // Guardrail against flooding: these requests may call the LLM, whose free plan allows
+  // about 10 requests a minute in total, so one client can't use it all up. Edits only count
+  // when they ask the AI to pick skills (an empty skillIds list), so moving tasks between
+  // statuses is never limited.
+  const llmLimiter = rateLimit({
     windowMs: 60_000,
     limit: options.createLimitPerMinute ?? 10,
     standardHeaders: "draft-8", // tells clients when they can retry
@@ -35,14 +38,27 @@ export function createApp(db: Db, classify?: SkillClassifier, options: AppOption
     handler: (req, res) => {
       req.log.warn({ ip: req.ip }, "Rate limit reached: request refused");
       res.status(429).json({
-        error: "Too many tasks have been created in a short time. Please wait a minute and try again.",
+        error:
+          "Too many tasks have been created or edited in a short time. Please wait a minute and try again.",
       });
     },
   });
-  app.post("/api/tasks", createLimiter);
+  app.post("/api/tasks", llmLimiter);
+  app.post("/api/tasks/:id/subtasks", llmLimiter);
+  app.patch("/api/tasks/:id", (req, res, next) => {
+    const asksAi = Array.isArray(req.body?.skillIds) && req.body.skillIds.length === 0;
+    return asksAi ? llmLimiter(req, res, next) : next();
+  });
 
-  app.get("/api/health", (_req, res) => {
-    res.json({ ok: true });
+  // Reports OK only when the database answers too, so Docker doesn't start the frontend
+  // against a backend that can't reach its data.
+  app.get("/api/health", async (_req, res) => {
+    try {
+      await db.query("SELECT 1");
+      res.json({ ok: true });
+    } catch {
+      res.status(503).json({ ok: false, error: "The database is not reachable." });
+    }
   });
   app.use("/api/tasks", tasksRouter(db, classify));
   app.use("/api/developers", developersRouter(db));

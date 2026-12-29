@@ -167,7 +167,9 @@ describe("creating tasks", () => {
       .post("/api/tasks")
       .send({ title: hidden, skillIds: [BACKEND] });
     expect(res.status).toBe(422);
-    expect(res.body.error).toContain("It does not appear to be a valid task description");
+    expect(res.body.error).toBe(
+      `The title "${hidden}" contains hidden or control characters. Please retype the title without them.`,
+    );
     expect(llmCalls).toEqual([]);
   });
 
@@ -196,7 +198,7 @@ describe("creating tasks", () => {
     const third = await post();
     expect(third.status).toBe(429);
     expect(third.body.error).toBe(
-      "Too many tasks have been created in a short time. Please wait a minute and try again.",
+      "Too many tasks have been created or edited in a short time. Please wait a minute and try again.",
     );
     // Reading is not limited.
     expect((await request(limited).get("/api/tasks")).status).toBe(200);
@@ -305,6 +307,37 @@ describe("editing tasks", () => {
     expect(after.body).toMatchObject({ title: "Profile page", skills: [{ name: "Frontend" }] });
   });
 
+  it("keeps the skills and refuses with 503 when the LLM fails during an edit", async () => {
+    const brokenLlm: SkillClassifier = async () => {
+      throw new Error("LLM down");
+    };
+    const broken = createApp(db, brokenLlm, { createLimitPerMinute: 1000 });
+    const task = await createTask({ title: "Task", skillIds: [BACKEND] });
+    await request(app).patch(`/api/tasks/${task.id}`).send({ developerId: BOB });
+    const res = await request(broken).patch(`/api/tasks/${task.id}`).send({ skillIds: [] });
+    expect(res.status).toBe(503);
+    expect(res.body.error).toBe(
+      "The required skills could not be identified automatically right now. Please select the skills manually or try again later.",
+    );
+    const after = (await request(app).get(`/api/tasks/${task.id}`)).body;
+    expect(after).toMatchObject({ skills: [{ name: "Backend" }], developer: { name: "Bob" } });
+
+    // The same without an API key.
+    const noLlm = createApp(db, undefined, { createLimitPerMinute: 1000 });
+    expect((await request(noLlm).patch(`/api/tasks/${task.id}`).send({ skillIds: [] })).status).toBe(503);
+  });
+
+  it("rate-limits edits that ask the AI, but not other edits", async () => {
+    const limited = createApp(db, fakeClassifier, { createLimitPerMinute: 1 });
+    const task = await createTask({ title: "Profile page", skillIds: [FRONTEND] });
+    const askAi = () => request(limited).patch(`/api/tasks/${task.id}`).send({ skillIds: [] });
+    expect((await askAi()).status).toBe(200);
+    expect((await askAi()).status).toBe(429);
+    for (const status of ["In Progress", "To-do", "In Progress"]) {
+      expect((await request(limited).patch(`/api/tasks/${task.id}`).send({ status })).status).toBe(200);
+    }
+  });
+
   it("checks the assignee against the skills the LLM picked", async () => {
     const task = await createTask({ title: "Profile page", skillIds: [FRONTEND] });
     await request(app).patch(`/api/tasks/${task.id}`).send({ developerId: ALICE });
@@ -315,38 +348,99 @@ describe("editing tasks", () => {
 });
 
 describe("adding subtasks to an existing task", () => {
-  it("adds a subtask, with its own subtasks, under an existing task", async () => {
+  it("adds several subtasks, with their own subtasks, in one request and one LLM call", async () => {
     const parent = await createTask({ title: "Profile", skillIds: [FRONTEND] });
     const res = await request(app)
-      .post("/api/tasks")
+      .post(`/api/tasks/${parent.id}/subtasks`)
       .send({
-        parentId: parent.id,
-        title: "Upload API",
-        subtasks: [{ title: "Resize", skillIds: [BACKEND] }],
+        subtasks: [
+          { title: "Upload API", subtasks: [{ title: "Resize", skillIds: [BACKEND] }] },
+          { title: "Avatar page" },
+        ],
       });
     expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({ parentId: parent.id, skills: [{ name: "Backend" }], skillsByAi: true });
-    const tree = await request(app).get(`/api/tasks/${parent.id}`);
-    expect(tree.body.subtasks[0]).toMatchObject({ title: "Upload API", subtasks: [{ title: "Resize" }] });
+    expect(res.body.id).toBe(parent.id); // the parent comes back, with every subtask
+    expect(res.body.subtasks).toMatchObject([
+      {
+        title: "Upload API",
+        skills: [{ name: "Backend" }],
+        skillsByAi: true,
+        subtasks: [{ title: "Resize" }],
+      },
+      { title: "Avatar page", skills: [{ name: "Frontend" }], skillsByAi: true },
+    ]);
+    expect(llmCalls).toEqual([["Upload API", "Avatar page"]]);
   });
 
-  it("refuses a missing parent, and a parent that is Done", async () => {
-    expect(
-      (
-        await request(app)
-          .post("/api/tasks")
-          .send({ parentId: 999, title: "x", skillIds: [1] })
-      ).status,
-    ).toBe(404);
+  it("refuses a missing parent, a parent that is Done, and an empty list", async () => {
+    const sub = (id: number, body: object) => request(app).post(`/api/tasks/${id}/subtasks`).send(body);
+    expect((await sub(999, { subtasks: [{ title: "x", skillIds: [1] }] })).status).toBe(404);
     const done = await createTask({ title: "Finished", skillIds: [FRONTEND] });
     await request(app).patch(`/api/tasks/${done.id}`).send({ status: "Done" });
-    const res = await request(app)
-      .post("/api/tasks")
-      .send({ parentId: done.id, title: "More", skillIds: [1] });
+    const res = await sub(done.id, { subtasks: [{ title: "More", skillIds: [1] }] });
     expect(res.status).toBe(422);
     expect(res.body.error).toBe(
       "Subtasks cannot be added to a task that is Done. Please reopen the task first.",
     );
+    expect((await sub(done.id, { subtasks: [] })).status).toBe(400);
+  });
+
+  it("does not add the subtask if the parent was closed while the LLM was working", async () => {
+    const parent = await createTask({ title: "Profile", skillIds: [FRONTEND] });
+    // A slow LLM: while it "thinks", another request marks the parent Done.
+    const slowLlm: SkillClassifier = async (titles) => {
+      const closed = await request(app).patch(`/api/tasks/${parent.id}`).send({ status: "Done" });
+      expect(closed.status).toBe(200);
+      return titles.map(() => ({ skills: ["Backend"], suspicious: false }));
+    };
+    const res = await request(createApp(db, slowLlm, { createLimitPerMinute: 1000 }))
+      .post(`/api/tasks/${parent.id}/subtasks`)
+      .send({ subtasks: [{ title: "Upload API" }] });
+    expect(res.status).toBe(422);
+    const tree = await request(app).get(`/api/tasks/${parent.id}`);
+    expect(tree.body).toMatchObject({ status: "Done", subtasks: [] });
+  });
+});
+
+describe("requests at the same moment", () => {
+  it("never leaves a Done parent with an unfinished subtask", async () => {
+    // Marking the parent Done and reopening its only subtask race each other, many times.
+    for (let round = 0; round < 10; round++) {
+      await db.query("TRUNCATE tasks RESTART IDENTITY CASCADE");
+      const parent = await createTask({
+        title: "Parent",
+        skillIds: [FRONTEND],
+        subtasks: [{ title: "Child", skillIds: [FRONTEND] }],
+      });
+      const child = parent.subtasks[0];
+      await request(app).patch(`/api/tasks/${child.id}`).send({ status: "Done" });
+      await Promise.all([
+        request(app).patch(`/api/tasks/${parent.id}`).send({ status: "Done" }),
+        request(app).patch(`/api/tasks/${child.id}`).send({ status: "In Progress" }),
+      ]);
+      const { rows } = await db.query(
+        "SELECT p.status AS parent, c.status AS child FROM tasks p JOIN tasks c ON c.parent_id = p.id",
+      );
+      expect(rows[0].parent === "Done" && rows[0].child !== "Done").toBe(false);
+    }
+  });
+
+  it("never leaves a developer on a task they lack the skills for", async () => {
+    for (let round = 0; round < 10; round++) {
+      await db.query("TRUNCATE tasks RESTART IDENTITY CASCADE");
+      const task = await createTask({ title: "Task", skillIds: [FRONTEND] });
+      // Alice (Frontend only) is assigned while the task is changed to need Backend.
+      await Promise.all([
+        request(app).patch(`/api/tasks/${task.id}`).send({ developerId: ALICE }),
+        request(app)
+          .patch(`/api/tasks/${task.id}`)
+          .send({ skillIds: [BACKEND] }),
+      ]);
+      const after = (await request(app).get(`/api/tasks/${task.id}`)).body;
+      const aliceOnBackend =
+        after.developer?.id === ALICE && after.skills.some((s: { id: number }) => s.id === BACKEND);
+      expect(aliceOnBackend).toBe(false);
+    }
   });
 });
 
@@ -543,8 +637,53 @@ describe("more input checks", () => {
     expect(task).toMatchObject({ skills: [], skillsByAi: false });
   });
 
+  it("returns 400, not 500, for ids too large for the database and malformed URLs", async () => {
+    expect((await request(app).get("/api/tasks/99999999999")).status).toBe(400);
+    expect((await request(app).patch("/api/tasks/99999999999").send({ status: "Done" })).status).toBe(400);
+    expect((await request(app).get("/api/tasks/1e3")).status).toBe(400);
+    expect((await request(app).get("/api/tasks/%E0%A4%A")).status).toBe(400);
+    const task = await createTask({ title: "t", skillIds: [BACKEND] });
+    expect(
+      (await request(app).patch(`/api/tasks/${task.id}`).send({ developerId: 99999999999 })).status,
+    ).toBe(400);
+  });
+
+  it("returns 4xx, not 500, for an unsupported charset", async () => {
+    const res = await request(app)
+      .post("/api/tasks")
+      .set("Content-Type", "application/json; charset=klingon")
+      .send('{"title":"t"}');
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBeLessThan(500);
+  });
+
+  it("returns 400, not 500, for very deeply nested subtasks", async () => {
+    let body: object = { title: "leaf", skillIds: [BACKEND] };
+    for (let i = 0; i < 1000; i++) body = { title: `level ${i}`, skillIds: [BACKEND], subtasks: [body] };
+    const res = await request(app).post("/api/tasks").send(body);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("A maximum of 50 tasks");
+  });
+
+  it("refuses unknown fields, such as a typo in skillIds", async () => {
+    const res = await request(app)
+      .post("/api/tasks")
+      .send({ title: "Page", skillids: [BACKEND] });
+    expect(res.status).toBe(400);
+    expect(llmCalls).toEqual([]);
+  });
+
+  it("accepts Persian text and family emoji, which use invisible joiners", async () => {
+    const persian = "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645"; // contains U+200C
+    const family = "Plan the \u{1F468}\u200D\u{1F469}\u200D\u{1F467} day"; // contains U+200D
+    expect((await createTask({ title: persian, skillIds: [BACKEND] })).title).toBe(persian);
+    expect((await createTask({ title: family, skillIds: [BACKEND] })).title).toBe(family);
+  });
+
   it("answers the health check and 404s unknown API paths", async () => {
     expect((await request(app).get("/api/health")).body).toEqual({ ok: true });
+    const noDb = { query: async () => Promise.reject(new Error("down")) } as unknown as typeof db;
+    expect((await request(createApp(noDb)).get("/api/health")).status).toBe(503);
     expect((await request(app).get("/api/nope")).status).toBe(404);
   });
 });

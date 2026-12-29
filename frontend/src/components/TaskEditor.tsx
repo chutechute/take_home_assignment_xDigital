@@ -9,7 +9,7 @@ interface Props {
   task: Task;
   skills: Skill[];
   onSave: (changes: TaskChanges) => Promise<boolean>; // true when the backend accepted it
-  onAddSubtask: (subtask: NewTask) => Promise<boolean>; // true when the backend created it
+  onAddSubtasks: (subtasks: NewTask[]) => Promise<boolean>; // true when the backend created them
   onCancel: () => void;
 }
 
@@ -17,7 +17,7 @@ interface Props {
  * Inline form to fix a task's title or required skills (for example, a wrong AI pick),
  * and to add new subtasks under it.
  */
-export default function TaskEditor({ task, skills, onSave, onAddSubtask, onCancel }: Props) {
+export default function TaskEditor({ task, skills, onSave, onAddSubtasks, onCancel }: Props) {
   const [title, setTitle] = useState(task.title);
   const [skillIds, setSkillIds] = useState(task.skills.map((s) => s.id));
   const [newSubtasks, setNewSubtasks] = useState<DraftTask[]>([]);
@@ -43,15 +43,11 @@ export default function TaskEditor({ task, skills, onSave, onAddSubtask, onCance
     setError("");
     setSaving(true);
     if (Object.keys(changes).length > 0 && !(await onSave(changes))) return setSaving(false);
-    // Each new subtask is saved on its own. Saved ones leave the form, so after a refusal
-    // (shown above the list) only the rest remain, and saving again never adds one twice.
-    let remaining = newSubtasks;
-    for (const draft of newSubtasks) {
-      if (!(await onAddSubtask(toNewTask(draft)))) {
-        setNewSubtasks(remaining);
-        return setSaving(false);
-      }
-      remaining = remaining.filter((d) => d.key !== draft.key);
+    // All new subtasks are saved in one request: either all of them are added, or none are
+    // and the form keeps them (with the reason shown above the list) to fix and save again.
+    if (newSubtasks.length > 0) {
+      if (!(await onAddSubtasks(newSubtasks.map(toNewTask)))) return setSaving(false);
+      setNewSubtasks([]);
     }
     setSaving(false);
     onCancel();

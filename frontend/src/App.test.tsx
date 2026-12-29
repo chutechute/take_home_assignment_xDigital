@@ -296,6 +296,14 @@ describe("Other list states", () => {
     );
     renderAt("/");
     expect(await screen.findByRole("alert")).toHaveTextContent("An unexpected error occurred");
+    expect(screen.getByText("The tasks could not be loaded.")).toBeInTheDocument();
+    expect(screen.queryByText("No tasks yet.")).not.toBeInTheDocument();
+  });
+
+  it("shows a not-found page for an unknown URL", async () => {
+    renderAt("/no-such-page");
+    expect(screen.getByText("This page doesn't exist.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Go to the task list" })).toHaveAttribute("href", "/");
   });
 
   it("lets AI choose the skills when none are selected in the editor, and Cancel closes it", async () => {
@@ -410,6 +418,26 @@ describe("Board view", () => {
     expect(within(column("Done")).queryByRole("article")).not.toBeInTheDocument();
   });
 
+  it("undoes only the refused move, not another move that was saved meanwhile", async () => {
+    let refuse: (value: Response) => void = () => {};
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "PATCH" && url === "/api/tasks/1")
+        return new Promise<Response>((resolve) => (refuse = resolve)); // answered later
+      if (options?.method === "PATCH") return json(tasks[0]);
+      if (url === "/api/tasks" && fetchMock.mock.calls.some(([u, o]) => u === "/api/tasks/2" && o?.method))
+        return json([{ ...tasks[0], subtasks: [{ ...tasks[0].subtasks[0], status: "In Progress" }] }]);
+      return json(url === "/api/tasks" ? tasks : url === "/api/developers" ? developers : skills);
+    });
+    const user = await openBoard();
+    await user.selectOptions(screen.getByLabelText("Move Profile page"), "In Progress"); // will be refused
+    await user.selectOptions(screen.getByLabelText("Move Upload API"), "In Progress"); // will be saved
+    await within(column("In Progress")).findByRole("article", { name: "Upload API" });
+    refuse(new Response(JSON.stringify({ error: "Refused." }), { status: 422 }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refused.");
+    expect(within(column("To-do")).getByRole("article", { name: "Profile page" })).toBeInTheDocument();
+    expect(within(column("In Progress")).getByRole("article", { name: "Upload API" })).toBeInTheDocument();
+  });
+
   it("applies the filters to the board too", async () => {
     const user = await openBoard();
     await user.type(screen.getByLabelText("Search tasks"), "upload");
@@ -493,16 +521,42 @@ describe("Adding subtasks from the editor", () => {
     const editor = screen.getByRole("form", { name: "Edit Profile page" });
     await user.click(within(editor).getByRole("button", { name: "Add subtask" }));
     await user.type(within(editor).getByLabelText("Title of task +1"), "Crop tool");
+    // The last "Add subtask" button is the editor's own; the others belong to new subtasks.
+    await user.click(within(editor).getAllByRole("button", { name: "Add subtask" }).at(-1)!);
+    await user.type(within(editor).getByLabelText("Title of task +2"), "Filters");
     await user.click(within(editor).getByRole("button", { name: "Save changes" }));
 
-    const post = fetchMock.mock.calls.find(([, options]) => options?.method === "POST");
-    expect(JSON.parse(post![1].body)).toEqual({
-      title: "Crop tool",
-      skillIds: [],
-      subtasks: [],
-      parentId: 1,
+    // Both new subtasks go in one request.
+    const posts = fetchMock.mock.calls.filter(([, options]) => options?.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(posts[0][0]).toBe("/api/tasks/1/subtasks");
+    expect(JSON.parse(posts[0][1].body)).toEqual({
+      subtasks: [
+        { title: "Crop tool", skillIds: [], subtasks: [] },
+        { title: "Filters", skillIds: [], subtasks: [] },
+      ],
     });
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
+    expect(screen.queryByRole("form", { name: "Edit Profile page" })).not.toBeInTheDocument();
+  });
+
+  it("doesn't offer to save a subtask again when it was saved but the list didn't refresh", async () => {
+    const user = userEvent.setup();
+    let loads = 0;
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "POST") return json(tasks[0], 201);
+      if (url === "/api/tasks") return ++loads === 1 ? json(tasks) : json({ error: "Gateway down" }, 502);
+      return json(url === "/api/developers" ? developers : skills);
+    });
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Edit Profile page" }));
+    const editor = screen.getByRole("form", { name: "Edit Profile page" });
+    await user.click(within(editor).getByRole("button", { name: "Add subtask" }));
+    await user.type(within(editor).getByLabelText("Title of task +1"), "Crop tool");
+    await user.click(within(editor).getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Your change was saved, but the list could not be refreshed. Please reload the page.",
+    );
     expect(screen.queryByRole("form", { name: "Edit Profile page" })).not.toBeInTheDocument();
   });
 

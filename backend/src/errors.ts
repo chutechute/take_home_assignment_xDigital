@@ -27,6 +27,11 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     status = 400;
     message =
       err.type === "entity.too.large" ? "The request is too large." : "The request body is not valid JSON.";
+  } else if (Number.isInteger(err?.status) && err.status >= 400 && err.status < 500) {
+    // Other client errors raised by Express or its body parser, such as a malformed URL or
+    // an unsupported charset. They are the client's mistake, so they are not reported as 500.
+    status = err.status;
+    message = "The request could not be processed. Please check the URL and the request body.";
   }
 
   if (status === 500) req.log.error({ err }, "Unhandled error");
@@ -37,6 +42,8 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
 /** Parses a route id like "/tasks/:id", or throws 400. */
 export function parseId(value: string): number {
   const id = Number(value);
-  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, `Invalid ID: ${value}.`);
+  // 2147483647 is the largest id PostgreSQL's INTEGER can hold.
+  if (!/^\d+$/.test(value) || !Number.isInteger(id) || id <= 0 || id > 2_147_483_647)
+    throw new HttpError(400, `Invalid ID: ${value}.`);
   return id;
 }

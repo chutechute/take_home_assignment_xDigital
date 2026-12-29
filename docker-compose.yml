@@ -21,8 +21,11 @@ services:
       GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       CREATE_LIMIT_PER_MINUTE: ${CREATE_LIMIT_PER_MINUTE:-10}
-    ports:
-      - "8000:8000"
+    # Not published to the host: the only way in is through nginx on port 3000, which sets
+    # X-Forwarded-For itself. A published port would let anyone fake that header and get
+    # around the rate limit.
+    expose:
+      - "8000"
     depends_on:
       db:
         condition: service_healthy

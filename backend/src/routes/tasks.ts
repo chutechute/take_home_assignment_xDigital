@@ -13,6 +13,10 @@ export const MAX_TASKS_PER_REQUEST = 50;
 
 // ---------- Request validation ----------
 
+// Largest id PostgreSQL's INTEGER can hold. Bigger ids are refused with 400, not a 500.
+export const MAX_ID = 2_147_483_647;
+const idSchema = z.number().int().positive().max(MAX_ID);
+
 /** Body of POST /tasks. A task can contain subtasks, which can contain subtasks, and so on. */
 export interface NewTaskInput {
   title: string;
@@ -20,16 +24,22 @@ export interface NewTaskInput {
   subtasks?: NewTaskInput[];
 }
 
+// .strict() refuses unknown fields, so a typo such as "skillids" is an error instead of
+// being ignored (which would quietly hand the skills to the AI).
 const newTaskSchema: z.ZodType<NewTaskInput> = z.lazy(() =>
-  z.object({
-    title: z.string().trim().min(1, "Please enter a title").max(500),
-    skillIds: z.array(z.number().int().positive()).optional(),
-    subtasks: z.array(newTaskSchema).optional(),
-  }),
+  z
+    .object({
+      title: z.string().trim().min(1, "Please enter a title").max(500),
+      skillIds: z.array(idSchema).optional(),
+      subtasks: z.array(newTaskSchema).optional(),
+    })
+    .strict(),
 );
 
-// Optional on POST /tasks: add the new task under an existing one.
-const parentSchema = z.object({ parentId: z.number().int().positive().optional() });
+// Body of POST /tasks/:id/subtasks: one or more new subtasks (each with its own subtasks).
+const newSubtasksSchema = z
+  .object({ subtasks: z.array(newTaskSchema).min(1, "Please add at least one subtask") })
+  .strict();
 
 // Body of PATCH /tasks/:id. Every field is optional; send only what changes.
 // developerId: null un-assigns the task. skillIds replaces the required skills.
@@ -37,13 +47,36 @@ const updateTaskSchema = z
   .object({
     title: z.string().trim().min(1, "Please enter a title").max(500).optional(),
     // An empty list means "let AI choose the skills from the title", as when creating a task.
-    skillIds: z.array(z.number().int().positive()).optional(),
+    skillIds: z.array(idSchema).optional(),
     status: z.enum(STATUSES).optional(),
-    developerId: z.number().int().positive().nullable().optional(),
+    developerId: idSchema.nullable().optional(),
   })
+  .strict()
   .refine((body) => Object.values(body).some((value) => value !== undefined), {
     message: "Please provide at least one change: title, skillIds, status or developerId",
   });
+
+/**
+ * Counts the tasks in a raw request body without recursion, stopping as soon as there are
+ * too many. Runs before zod, so a deeply nested body is refused with 400 instead of
+ * overflowing the stack.
+ */
+function checkTaskCount(roots: unknown) {
+  const stack: unknown[] = Array.isArray(roots) ? [...roots] : [roots];
+  let count = 0;
+  while (stack.length > 0) {
+    const task = stack.pop();
+    count += 1;
+    if (count > MAX_TASKS_PER_REQUEST) {
+      throw new HttpError(
+        400,
+        `A maximum of ${MAX_TASKS_PER_REQUEST} tasks can be created at once. Please split the request.`,
+      );
+    }
+    const subtasks = (task as { subtasks?: unknown } | null)?.subtasks;
+    if (Array.isArray(subtasks)) stack.push(...subtasks);
+  }
+}
 
 // ---------- Reading tasks ----------
 
@@ -124,26 +157,39 @@ function flatten(task: PreparedTask): PreparedTask[] {
   return [task, ...task.subtasks.flatMap(flatten)];
 }
 
+/** What to do when the LLM can't be used (no key, an error or a timeout). */
+type WhenLlmUnavailable = "save-without-skills" | "refuse";
+
 /**
- * Part 5: fills in skillIds for every task in the tree that has none, with ONE LLM call
- * for the whole tree. If the LLM fails, those tasks are still created, just without skills.
+ * Part 5: fills in skillIds for every task in the trees that has none, with ONE LLM call
+ * for all of them. When the LLM can't be used, new tasks are saved without skills, but an
+ * edit is refused with 503, so a task never loses the skills it had.
  */
 async function fillMissingSkills(
-  input: NewTaskInput,
+  inputs: NewTaskInput[],
   skills: { id: number; name: string }[],
   classify: SkillClassifier | undefined,
   log: Logger,
-): Promise<PreparedTask> {
-  const root = prepare(input);
-  const needSkills = flatten(root).filter((task) => task.skillIds.length === 0);
-  if (needSkills.length === 0) return root;
+  whenUnavailable: WhenLlmUnavailable,
+): Promise<PreparedTask[]> {
+  const roots = inputs.map(prepare);
+  const needSkills = roots.flatMap(flatten).filter((task) => task.skillIds.length === 0);
+  if (needSkills.length === 0) return roots;
 
   // Only the start of each title is logged, to keep log lines short.
   const titles = needSkills.map((task) => task.title.slice(0, 80));
-  if (!classify) {
-    log.warn({ titles }, "LLM not configured: tasks saved without skills");
-    return root;
-  }
+  const unavailable = (reason: string, details: object) => {
+    if (whenUnavailable === "refuse") {
+      log.warn({ titles, ...details }, `${reason}: edit refused`);
+      throw new HttpError(
+        503,
+        "The required skills could not be identified automatically right now. Please select the skills manually or try again later.",
+      );
+    }
+    log.warn({ titles, ...details }, `${reason}: tasks saved without skills`);
+    return roots;
+  };
+  if (!classify) return unavailable("LLM not configured", {});
 
   const started = Date.now();
   let answers;
@@ -153,8 +199,7 @@ async function fillMissingSkills(
       skills.map((s) => s.name),
     );
   } catch (err) {
-    log.warn({ titles, err, durationMs: Date.now() - started }, "LLM failed: tasks saved without skills");
-    return root;
+    return unavailable("LLM failed", { err, durationMs: Date.now() - started });
   }
   log.info(
     { tasks: titles.map((title, i) => ({ title, ...answers[i] })), durationMs: Date.now() - started },
@@ -173,7 +218,7 @@ async function fillMissingSkills(
     task.skillIds = skills.filter((s) => answers[i]?.skills.includes(s.name)).map((s) => s.id);
     task.skillsByAi = task.skillIds.length > 0;
   });
-  return root;
+  return roots;
 }
 
 /** Inserts a task, its skills and (recursively) its subtasks. Returns the new id. */
@@ -194,10 +239,12 @@ async function insertTask(client: PoolClient, task: PreparedTask, parentId: numb
 
 // Invisible characters can hide text from people while an LLM still reads it.
 // \p{Cf} = "format" characters (zero-width spaces, text-direction marks, ...) and
-// \p{Cc} = control characters, except tab and line breaks.
-const HIDDEN_CHARACTERS = /(?![\t\n\r])[\p{Cc}\p{Cf}]/u;
+// \p{Cc} = control characters, except tab and line breaks. The zero-width joiner and
+// non-joiner (U+200D, U+200C) are allowed: emoji such as family emoji and languages such as
+// Persian need them, and they carry no hidden text on their own.
+const HIDDEN_CHARACTERS = /(?![\t\n\r\u200C\u200D])[\p{Cc}\p{Cf}]/u;
 
-/** The message for titles we refuse, naming each one. */
+/** The message for titles the AI flagged, naming each one. */
 function invalidTitleMessage(titles: string[]): string {
   return titles.length === 1
     ? `Unable to process the title ${quote(titles)}. It does not appear to be a valid task description. Please revise the title or select the required skills manually.`
@@ -209,7 +256,10 @@ function checkHiddenCharacters(titles: string[], log: Logger) {
   const bad = titles.filter((t) => HIDDEN_CHARACTERS.test(t));
   if (bad.length > 0) {
     log.warn({ titles: bad.map((t) => t.slice(0, 80)) }, "Hidden characters in title: request refused");
-    throw new HttpError(422, invalidTitleMessage(bad));
+    throw new HttpError(
+      422,
+      `The title ${quote(bad)} contains hidden or control characters. Please retype the title without them.`,
+    );
   }
 }
 
@@ -230,10 +280,68 @@ function collectSkillIds(task: NewTaskInput): number[] {
   return [...(task.skillIds ?? []), ...(task.subtasks ?? []).flatMap(collectSkillIds)];
 }
 
+/** Runs fn in a transaction: everything it writes is saved, or none of it. */
+async function inTransaction<T>(db: Db, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// Part 4.2 depends on two tasks at once: a parent and its subtasks. Every change that could
+// break the rule (marking a task Done, reopening a subtask, adding a subtask) first locks the
+// PARENT's row with SELECT ... FOR UPDATE inside its transaction, and checks the rule after
+// taking the lock. Two such changes on the same family then run one after the other, so
+// neither can slip past the other's check. Locks are always taken parent first, then child,
+// so two requests can't wait on each other forever.
+
+const SUBTASK_OF_DONE_MESSAGE =
+  "Subtasks cannot be added to a task that is Done. Please reopen the task first.";
+
 // ---------- Routes ----------
 
 export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Router {
   const router = Router();
+
+  /**
+   * Validates new tasks, picks missing skills with the LLM, then inserts them in one
+   * transaction, under parentId if given. Returns the new tasks' ids.
+   */
+  async function createTasks(inputs: NewTaskInput[], parentId: number | null, log: Logger) {
+    checkHiddenCharacters(inputs.flatMap(allTitles), log);
+
+    const { rows: skills } = await db.query("SELECT id, name FROM skills ORDER BY id");
+    const unknown = inputs.flatMap(collectSkillIds).filter((id) => !skills.some((s) => s.id === id));
+    if (unknown.length > 0) throw new HttpError(400, `Unknown skill ID(s): ${unknown.join(", ")}.`);
+
+    // Checked here too, so the user gets the answer before waiting for the LLM.
+    if (parentId !== null) await checkCanAddSubtasks(db, parentId);
+
+    // Call the LLM before opening the transaction, so a slow LLM doesn't hold a DB connection
+    // or a lock.
+    const prepared = await fillMissingSkills(inputs, skills, classify, log, "save-without-skills");
+
+    const ids = await inTransaction(db, async (client) => {
+      // Checked again under the parent's lock: the parent may have been closed meanwhile.
+      if (parentId !== null) await checkCanAddSubtasks(client, parentId, { lock: true });
+      const created: number[] = [];
+      for (const task of prepared) created.push(await insertTask(client, task, parentId));
+      return created;
+    });
+    log.info(
+      { taskIds: ids, parentId, taskCount: inputs.reduce((n, t) => n + countTasks(t), 0) },
+      "Task created",
+    );
+    return ids;
+  }
 
   // All tasks, as a tree: top-level tasks with their subtasks nested inside.
   router.get("/", async (_req, res) => {
@@ -249,55 +357,23 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
   });
 
   // Create a task, optionally with nested subtasks. New tasks start as "To-do", unassigned.
-  // With parentId, the new task is added as a subtask of an existing task.
   router.post("/", async (req, res) => {
+    checkTaskCount(req.body);
     const input = newTaskSchema.parse(req.body);
-    const { parentId } = parentSchema.parse(req.body);
-    if (countTasks(input) > MAX_TASKS_PER_REQUEST) {
-      throw new HttpError(
-        400,
-        `A maximum of ${MAX_TASKS_PER_REQUEST} tasks can be created at once. Please split the request.`,
-      );
-    }
-    checkHiddenCharacters(allTitles(input), req.log);
-
-    const { rows: skills } = await db.query("SELECT id, name FROM skills ORDER BY id");
-    const unknown = collectSkillIds(input).filter((id) => !skills.some((s) => s.id === id));
-    if (unknown.length > 0) throw new HttpError(400, `Unknown skill ID(s): ${unknown.join(", ")}.`);
-
-    if (parentId !== undefined) {
-      const { rows: parent } = await db.query("SELECT status FROM tasks WHERE id = $1", [parentId]);
-      if (parent.length === 0) throw new HttpError(404, "Parent task not found.");
-      // Keeps rule 4.2 true: a Done task never has an unfinished subtask.
-      if (parent[0].status === "Done") {
-        throw new HttpError(
-          422,
-          "Subtasks cannot be added to a task that is Done. Please reopen the task first.",
-        );
-      }
-    }
-
-    // Call the LLM before opening the transaction, so a slow LLM doesn't hold a DB connection.
-    const withSkills = await fillMissingSkills(input, skills, classify, req.log);
-
-    // A transaction makes the whole tree save, or none of it.
-    const client = await db.connect();
-    let id: number;
-    try {
-      await client.query("BEGIN");
-      id = await insertTask(client, withSkills, parentId ?? null);
-      await client.query("COMMIT");
-    } catch (err) {
-      await client.query("ROLLBACK");
-      throw err;
-    } finally {
-      client.release();
-    }
-    req.log.info({ taskId: id, taskCount: countTasks(input) }, "Task created");
+    const [id] = await createTasks([input], null, req.log);
     res.status(201).json(await getTaskTree(db, id));
   });
 
-  // Change a task's status and/or assignee, enforcing the business rules.
+  // Add one or more subtasks (each with its own subtasks) to an existing task, in one
+  // request: one transaction and at most one LLM call. Returns the parent with all subtasks.
+  router.post("/:id/subtasks", async (req, res) => {
+    const parentId = parseId(req.params.id);
+    checkTaskCount(req.body?.subtasks ?? []);
+    const { subtasks } = newSubtasksSchema.parse(req.body);
+    await createTasks(subtasks, parentId, req.log);
+    res.status(201).json(await getTaskTree(db, parentId));
+  });
+
   // Edit a task: title, required skills, status and/or assignee, enforcing the business rules.
   router.patch("/:id", async (req, res) => {
     const id = parseId(req.params.id);
@@ -305,14 +381,9 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
     let skillIds = body.skillIds;
     if (title !== undefined) checkHiddenCharacters([title], req.log);
 
-    const { rows } = await db.query(
-      `SELECT t.id, t.title, t.status, t.developer_id, p.status AS parent_status
-       FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id
-       WHERE t.id = $1`,
-      [id],
-    );
+    // A first read, outside the transaction: enough to fail fast and to give the LLM a title.
+    const { rows } = await db.query("SELECT title FROM tasks WHERE id = $1", [id]);
     if (rows.length === 0) throw new HttpError(404, "Task not found.");
-    const current = rows[0];
 
     if (skillIds) {
       const { rows: known } = await db.query("SELECT id FROM skills WHERE id = ANY($1)", [skillIds]);
@@ -321,53 +392,76 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
     }
 
     // No skills picked: the LLM identifies them from the (new) title, with the same guardrails
-    // as creating a task. A flagged title is refused with 422 and nothing is changed.
+    // as creating a task. A flagged title is refused with 422; if the LLM can't be used, the
+    // edit is refused with 503. Either way nothing is changed. Done before the transaction, so
+    // no lock is held while waiting for the LLM.
     let skillsByAi = false;
     if (skillIds && skillIds.length === 0) {
       const { rows: allSkills } = await db.query("SELECT id, name FROM skills ORDER BY id");
-      const picked = await fillMissingSkills({ title: title ?? current.title }, allSkills, classify, req.log);
+      const [picked] = await fillMissingSkills(
+        [{ title: title ?? rows[0].title }],
+        allSkills,
+        classify,
+        req.log,
+        "refuse",
+      );
       skillIds = picked.skillIds;
       skillsByAi = picked.skillsByAi;
     }
 
-    // The assignee after this change must have every skill required after this change.
-    const assignee: number | null = developerId !== undefined ? developerId : current.developer_id;
-    const requiredSkills = skillIds ?? (await getTaskSkillIds(db, id));
-    if (assignee !== null && (developerId != null || skillIds)) {
-      await checkDeveloperHasSkills(db, assignee, requiredSkills);
-    }
-
-    if (status === "Done" && current.status !== "Done") {
-      // Part 4.2: every subtask (at any depth) must be Done first.
-      const { rows: open } = await db.query(
-        `WITH RECURSIVE descendants AS (
-           SELECT id, title, status FROM tasks WHERE parent_id = $1
-           UNION ALL
-           SELECT t.id, t.title, t.status FROM tasks t JOIN descendants d ON t.parent_id = d.id
-         )
-         SELECT title FROM descendants WHERE status <> 'Done'`,
+    await inTransaction(db, async (client) => {
+      // Lock the parent (if any), then the task itself, and read the current state under the
+      // locks. Every rule below is checked against this state, which no other request can
+      // change until this transaction ends.
+      const { rows: link } = await client.query("SELECT parent_id FROM tasks WHERE id = $1", [id]);
+      if (link.length === 0) throw new HttpError(404, "Task not found.");
+      const parentId: number | null = link[0].parent_id;
+      const parentStatus =
+        parentId === null
+          ? null
+          : (await client.query("SELECT status FROM tasks WHERE id = $1 FOR UPDATE", [parentId])).rows[0]
+              ?.status;
+      const { rows: locked } = await client.query(
+        "SELECT status, developer_id FROM tasks WHERE id = $1 FOR UPDATE",
         [id],
       );
-      if (open.length > 0) {
+      if (locked.length === 0) throw new HttpError(404, "Task not found.");
+      const current = locked[0];
+
+      // Part 3: the assignee after this change must have every skill required after this change.
+      const assignee: number | null = developerId !== undefined ? developerId : current.developer_id;
+      if (assignee !== null && (developerId != null || skillIds)) {
+        const requiredSkills = skillIds ?? (await getTaskSkillIds(client, id));
+        await checkDeveloperHasSkills(client, assignee, requiredSkills);
+      }
+
+      if (status === "Done" && current.status !== "Done") {
+        // Part 4.2: every subtask (at any depth) must be Done first.
+        const { rows: open } = await client.query(
+          `WITH RECURSIVE descendants AS (
+             SELECT id, title, status FROM tasks WHERE parent_id = $1
+             UNION ALL
+             SELECT t.id, t.title, t.status FROM tasks t JOIN descendants d ON t.parent_id = d.id
+           )
+           SELECT title FROM descendants WHERE status <> 'Done'`,
+          [id],
+        );
+        if (open.length > 0) {
+          throw new HttpError(
+            422,
+            `This task cannot be marked as Done until all of its subtasks are Done. Incomplete subtasks: ${quote(open.map((r) => r.title))}.`,
+          );
+        }
+      }
+
+      if (status !== undefined && status !== "Done" && parentStatus === "Done") {
+        // Keeps rule 4.2 true afterwards: a Done task never has an unfinished subtask.
         throw new HttpError(
           422,
-          `This task cannot be marked as Done until all of its subtasks are Done. Incomplete subtasks: ${quote(open.map((r) => r.title))}.`,
+          "This subtask cannot be reopened while its parent task is Done. Please reopen the parent task first.",
         );
       }
-    }
 
-    if (status !== undefined && status !== "Done" && current.parent_status === "Done") {
-      // Keeps rule 4.2 true afterwards: a Done task never has an unfinished subtask.
-      throw new HttpError(
-        422,
-        "This subtask cannot be reopened while its parent task is Done. Please reopen the parent task first.",
-      );
-    }
-
-    // A transaction, because changing skills touches two tables.
-    const client = await db.connect();
-    try {
-      await client.query("BEGIN");
       await client.query(
         `UPDATE tasks SET
            title = COALESCE($2, title),
@@ -384,13 +478,7 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
         }
         await client.query("UPDATE tasks SET skills_by_ai = $2 WHERE id = $1", [id, skillsByAi]);
       }
-      await client.query("COMMIT");
-    } catch (err) {
-      await client.query("ROLLBACK");
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
 
     req.log.info(
       { taskId: id, titleChanged: title !== undefined, skillIds, status, developerId },
@@ -402,13 +490,29 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
   return router;
 }
 
-async function getTaskSkillIds(db: Db, taskId: number): Promise<number[]> {
+/** Db and PoolClient both have query(), so the helpers below work in or out of a transaction. */
+type Queryable = Pick<PoolClient, "query">;
+
+/**
+ * Throws unless subtasks can be added under parentId: it must exist and not be Done.
+ * With lock, also locks the parent's row until the transaction ends (see Part 4.2 above).
+ */
+async function checkCanAddSubtasks(db: Queryable, parentId: number, { lock = false } = {}) {
+  const { rows } = await db.query(`SELECT status FROM tasks WHERE id = $1${lock ? " FOR UPDATE" : ""}`, [
+    parentId,
+  ]);
+  if (rows.length === 0) throw new HttpError(404, "Parent task not found.");
+  // Keeps rule 4.2 true: a Done task never has an unfinished subtask.
+  if (rows[0].status === "Done") throw new HttpError(422, SUBTASK_OF_DONE_MESSAGE);
+}
+
+async function getTaskSkillIds(db: Queryable, taskId: number): Promise<number[]> {
   const { rows } = await db.query("SELECT skill_id FROM task_skills WHERE task_id = $1", [taskId]);
   return rows.map((r) => r.skill_id);
 }
 
 /** Throws unless the developer exists and has every one of the given skills. */
-async function checkDeveloperHasSkills(db: Db, developerId: number, skillIds: number[]) {
+async function checkDeveloperHasSkills(db: Queryable, developerId: number, skillIds: number[]) {
   const dev = await db.query("SELECT name FROM developers WHERE id = $1", [developerId]);
   if (dev.rows.length === 0) throw new HttpError(400, `Developer ${developerId} was not found.`);
 

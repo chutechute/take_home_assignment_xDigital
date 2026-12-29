@@ -585,6 +585,12 @@ input {
 .edit-button:focus-visible {
   opacity: 1;
 }
+/* Touch screens have no hover, so the edit button is always shown there. */
+@media (hover: none) {
+  .edit-button {
+    opacity: 1;
+  }
+}
 .edit-button:hover {
   color: var(--primary);
 }

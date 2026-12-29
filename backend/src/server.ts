@@ -32,7 +32,15 @@ if (GROQ_API_KEY) {
 }
 const classify = GROQ_API_KEY ? createGroqClassifier(GROQ_API_KEY, GROQ_MODEL) : undefined;
 
-const CREATE_LIMIT_PER_MINUTE = Number(process.env.CREATE_LIMIT_PER_MINUTE ?? 10);
+// A wrong value would quietly turn the rate limit off, so stop with a clear message instead.
+const CREATE_LIMIT_PER_MINUTE = Number(process.env.CREATE_LIMIT_PER_MINUTE || 10);
+if (!Number.isInteger(CREATE_LIMIT_PER_MINUTE) || CREATE_LIMIT_PER_MINUTE < 1) {
+  logger.fatal(
+    { value: process.env.CREATE_LIMIT_PER_MINUTE },
+    "CREATE_LIMIT_PER_MINUTE must be a whole number of 1 or more",
+  );
+  process.exit(1);
+}
 
 const server = createApp(db, classify, { createLimitPerMinute: CREATE_LIMIT_PER_MINUTE }).listen(PORT, () => {
   logger.info({ port: PORT }, "API listening");

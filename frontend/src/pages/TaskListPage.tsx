@@ -15,6 +15,7 @@ export default function TaskListPage() {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [view, setView] = useState<"list" | "board">("list");
 
@@ -26,47 +27,51 @@ export default function TaskListPage() {
         setDevelopers(developers);
         setSkills(skills);
       })
-      .catch((err: Error) => setError(err.message))
+      .catch((err: Error) => {
+        setError(err.message);
+        setLoadFailed(true);
+      })
       .finally(() => setLoading(false));
   }, []);
 
   /**
    * Sends a change to the backend, then reloads the list so it matches the database.
-   * Returns false (and shows the backend's message) if the change was refused.
+   * Returns false (and shows the backend's message) only if the change was refused. If the
+   * change was saved but the reload fails, it still returns true, so the form doesn't offer
+   * to save the same thing twice.
    */
-  async function update(taskId: number, changes: TaskChanges): Promise<boolean> {
+  async function save(send: () => Promise<unknown>): Promise<boolean> {
     setError("");
     try {
-      await api.updateTask(taskId, changes);
-      setTasks(await api.getTasks());
-      return true;
+      await send();
     } catch (err) {
       setError((err as Error).message);
       return false;
     }
+    try {
+      setTasks(await api.getTasks());
+    } catch {
+      setError("Your change was saved, but the list could not be refreshed. Please reload the page.");
+    }
+    return true;
   }
 
-  /** Adds a new subtask (with its own subtasks, if any) under an existing task, then reloads. */
-  async function addSubtask(parentId: number, subtask: NewTask): Promise<boolean> {
-    setError("");
-    try {
-      await api.createTask(subtask, parentId);
-      setTasks(await api.getTasks());
-      return true;
-    } catch (err) {
-      setError((err as Error).message);
-      return false;
-    }
-  }
+  const update = (taskId: number, changes: TaskChanges) => save(() => api.updateTask(taskId, changes));
+
+  /** Adds new subtasks (with their own subtasks, if any) under an existing task, in one request. */
+  const addSubtasks = (parentId: number, subtasks: NewTask[]) =>
+    save(() => api.createSubtasks(parentId, subtasks));
 
   /**
    * Moves a board card straight away, then saves. If the backend refuses (for example a parent
-   * whose subtasks aren't Done), the card snaps back and the reason is shown.
+   * whose subtasks aren't Done), only this card snaps back, so other moves made meanwhile stay.
    */
   async function move(taskId: number, status: Status) {
-    const before = tasks;
-    setTasks(withStatus(tasks, taskId, status));
-    if (!(await update(taskId, { status }))) setTasks(before);
+    const previous = flattenTasks(tasks).find(({ task }) => task.id === taskId)?.task.status;
+    setTasks((current) => withStatus(current, taskId, status));
+    if (!(await update(taskId, { status })) && previous) {
+      setTasks((current) => withStatus(current, taskId, previous));
+    }
   }
 
   const counts = countByStatus(tasks);
@@ -157,6 +162,13 @@ export default function TaskListPage() {
             <div key={i} className="skeleton-row" aria-hidden="true" />
           ))}
         </div>
+      ) : loadFailed ? (
+        <div className="empty">
+          <p>The tasks could not be loaded.</p>
+          <button type="button" className="button button-secondary" onClick={() => window.location.reload()}>
+            Try again
+          </button>
+        </div>
       ) : tasks.length === 0 ? (
         <div className="empty">
           <span className="empty-mark" aria-hidden="true">
@@ -216,7 +228,7 @@ export default function TaskListPage() {
                   developers={developers}
                   skills={skills}
                   onUpdate={update}
-                  onAddSubtask={addSubtask}
+                  onAddSubtasks={addSubtasks}
                   matched={filtering ? visible.matched : undefined}
                   fullTasks={fullTasks}
                 />
