@@ -62,18 +62,15 @@ export default function TaskListPage() {
   const visible = filterTree(tasks, filters);
   const fullTasks = new Map(flattenTasks(tasks).map(({ task }) => [task.id, task]));
   const cards = flattenTasks(tasks).filter((card) => matches(card.task, filters));
-  // Each summary card is also a quick filter. "All tasks" clears the status and unassigned filters.
+  // Each summary card is also a quick filter. All tasks, To-do, In progress and Done pick the status
+  // (All tasks means any status); Unassigned is a separate toggle that combines with any of them.
   const stats: { label: string; value: number; tone: string; active: boolean; apply: () => Filters }[] = [
     {
       label: "All tasks",
       value: counts.all,
       tone: "all",
-      active: filters.status === "" && filters.assignee !== "unassigned",
-      apply: () => ({
-        ...filters,
-        status: "",
-        assignee: filters.assignee === "unassigned" ? "" : filters.assignee,
-      }),
+      active: filters.status === "",
+      apply: () => ({ ...filters, status: "" }),
     },
     ...(
       [

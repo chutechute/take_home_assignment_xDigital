@@ -441,7 +441,7 @@ describe("Dark mode", () => {
 });
 
 describe("Summary cards as filters", () => {
-  it("filters by a status or unassigned when a card is clicked, and All tasks clears it", async () => {
+  it("filters by status from a card; Unassigned combines with All tasks or a status", async () => {
     const user = userEvent.setup();
     renderAt("/");
     const inProgress = await screen.findByRole("button", { name: /In progress/ });
@@ -454,9 +454,18 @@ describe("Summary cards as filters", () => {
     expect(screen.getByLabelText("Filter by status")).toHaveValue("");
     expect(screen.getByText("Upload API")).toBeInTheDocument();
 
+    const all = screen.getByRole("button", { name: /All tasks/ });
     const unassigned = screen.getByRole("button", { name: /^Unassigned/ });
     await user.click(unassigned);
     expect(screen.getByLabelText("Filter by assignee")).toHaveValue("unassigned");
+    expect(all).toHaveAttribute("aria-pressed", "true"); // All tasks stays selected with Unassigned
+    expect(unassigned).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: /To-do/ }));
+    expect(all).toHaveAttribute("aria-pressed", "false");
+    expect(unassigned).toHaveAttribute("aria-pressed", "true");
+    await user.click(all); // back to any status, still unassigned only
+    expect(screen.getByLabelText("Filter by status")).toHaveValue("");
+    expect(unassigned).toHaveAttribute("aria-pressed", "true");
     await user.click(unassigned); // clicking the active card again turns it off
     expect(screen.getByLabelText("Filter by assignee")).toHaveValue("");
   });
