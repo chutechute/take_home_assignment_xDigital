@@ -87,49 +87,107 @@ cd frontend && npm install && npm test
 
 ## System design
 
+### Architecture
+
+```mermaid
+flowchart LR
+    user(["Reviewer's browser"])
+
+    subgraph compose["docker compose"]
+        direction LR
+        subgraph fe["frontend container :3000"]
+            nginx["nginx<br/>serves the React SPA<br/>proxies /api"]
+        end
+        subgraph be["backend container :8000"]
+            api["Express API<br/>zod validation<br/>business rules<br/>pino logs"]
+        end
+        subgraph dbc["db container"]
+            pg[("PostgreSQL<br/>tasks, skills,<br/>developers")]
+        end
+    end
+
+    groq["Groq API<br/>openai/gpt-oss-20b"]
+
+    user -- "pages and /api calls" --> nginx
+    nginx -- "/api/*" --> api
+    api -- "parameterised SQL" --> pg
+    api -- "titles without skills<br/>(one batched call)" --> groq
 ```
- Browser (React SPA)
-        │  fetch("/api/...")
-        ▼
- nginx (frontend container, :3000)
-   ├── /        → static React build (index.html for every page, React Router picks the page)
-   └── /api/*   → backend:8000
-                    │
-                    ▼
-        Express API (backend container, :8000)
-          ├── validates input (zod)
-          ├── enforces the business rules
-          ├── calls the LLM for missing skills ──────► Groq API
-          └── SQL via node-postgres
-                    │
-                    ▼
-            PostgreSQL (db container)
-```
+
+Start order is enforced with health checks: the database must be ready before the backend starts, and the backend must answer `/api/health` before the frontend starts. The Groq key lives only in the backend container's environment and is never sent to the browser.
 
 Because nginx serves the frontend and forwards `/api`, the browser only ever talks to one origin, so no CORS setup is needed. In development, Vite's dev server does the same forwarding. nginx also tells the browser never to reuse an old copy of `index.html`, while the built JS and CSS files (which have a hash in their names) are cached for good; so after a rebuild the first reload already gets the new version, and a missing asset is a plain 404 rather than a blank page.
 
 ### Database schema
 
-```
-skills            developers          developer_skills (many-to-many)
-───────           ──────────          ────────────────
-id   PK           id   PK             developer_id  FK → developers
-name UNIQUE       name UNIQUE         skill_id      FK → skills
+```mermaid
+erDiagram
+    developers ||--o{ developer_skills : has
+    skills ||--o{ developer_skills : "held by"
+    tasks ||--o{ task_skills : requires
+    skills ||--o{ task_skills : "required by"
+    developers |o--o{ tasks : "assigned to"
+    tasks |o--o{ tasks : "parent of"
 
-tasks                                  task_skills (many-to-many)
-─────                                  ───────────
-id            PK                       task_id   FK → tasks
-title         TEXT                     skill_id  FK → skills
-status        'To-do' | 'In Progress' | 'Done'  (CHECK constraint)
-developer_id  FK → developers, NULL = unassigned
-parent_id     FK → tasks,      NULL = top-level task   (Part 4: subtasks)
-created_at
+    developers {
+        int id PK
+        text name UK
+    }
+    skills {
+        int id PK
+        text name UK
+    }
+    developer_skills {
+        int developer_id FK
+        int skill_id FK
+    }
+    tasks {
+        int id PK
+        text title
+        text status "To-do, In Progress or Done (CHECK)"
+        int developer_id FK "NULL means unassigned"
+        int parent_id FK "NULL means top-level task"
+        boolean skills_by_ai
+        timestamptz created_at
+    }
+    task_skills {
+        int task_id FK
+        int skill_id FK
+    }
 ```
 
 - Skills and developers are linked through a join table, so many developers can share a skill.
 - **Subtasks** are rows in the same `tasks` table with a `parent_id`. That gives a subtask exactly the same properties as a task, and allows any depth of nesting (an "adjacency list" tree). Deleting a task deletes its subtasks (`ON DELETE CASCADE`).
 - Reading a task with all of its subtasks uses a **recursive CTE** (`WITH RECURSIVE`), which walks down the `parent_id` links in one query. The backend then turns the flat rows into a nested JSON tree.
 - The schema lives in `backend/src/db/schema.ts`. Every statement is idempotent (`IF NOT EXISTS`, `ON CONFLICT DO NOTHING`), so it runs safely on every start-up.
+
+### Creating a task, step by step
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant SPA as React SPA
+    participant API as Express API
+    participant LLM as Groq
+    participant DB as PostgreSQL
+
+    U->>SPA: Fill in title, skills and subtasks, press Create
+    SPA->>API: POST /api/tasks
+    API->>API: Rate limit, zod validation, hidden-character check
+    alt any task has no skills
+        API->>LLM: One call with every title that has no skills
+        LLM-->>API: Skills and a suspicious flag per title
+        alt a title is flagged
+            API-->>SPA: 422 with a plain-language reason (nothing saved)
+        end
+    end
+    API->>DB: BEGIN, insert the task tree and its skills, COMMIT
+    API-->>SPA: 201 with the saved tree
+    SPA->>API: GET /api/tasks
+    SPA-->>U: Task list with the new task
+```
+
+If Groq is slow, down or not configured, the call is skipped or times out after 15 seconds and the task is saved without skills, so the AI never blocks the user.
 
 ### Business rules (enforced in the backend)
 
