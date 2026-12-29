@@ -439,3 +439,49 @@ describe("Dark mode", () => {
     localStorage.removeItem("taskboard-theme");
   });
 });
+
+describe("Summary cards as filters", () => {
+  it("filters by a status or unassigned when a card is clicked, and All tasks clears it", async () => {
+    const user = userEvent.setup();
+    renderAt("/");
+    const inProgress = await screen.findByRole("button", { name: /In progress/ });
+    await user.click(inProgress);
+    expect(inProgress).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("Filter by status")).toHaveValue("In Progress");
+    expect(screen.getByText("No tasks match these filters.")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /All tasks/ }));
+    expect(screen.getByLabelText("Filter by status")).toHaveValue("");
+    expect(screen.getByText("Upload API")).toBeInTheDocument();
+
+    const unassigned = screen.getByRole("button", { name: /^Unassigned/ });
+    await user.click(unassigned);
+    expect(screen.getByLabelText("Filter by assignee")).toHaveValue("unassigned");
+    await user.click(unassigned); // clicking the active card again turns it off
+    expect(screen.getByLabelText("Filter by assignee")).toHaveValue("");
+  });
+});
+
+describe("Filtering keeps the subtask rules", () => {
+  it("still counts hidden subtasks in progress and the Done rule", async () => {
+    const user = userEvent.setup();
+    const mixed = [
+      {
+        ...tasks[0],
+        subtasks: [
+          { ...tasks[0].subtasks[0], status: "Done" as const },
+          { ...tasks[0].subtasks[0], id: 3, title: "Crop tool", status: "To-do" as const },
+        ],
+      },
+    ];
+    fetchMock.mockImplementation((url: string) =>
+      json(url === "/api/tasks" ? mixed : url === "/api/developers" ? developers : skills),
+    );
+    renderAt("/");
+    await user.selectOptions(await screen.findByLabelText("Filter by status"), "Done");
+    expect(screen.queryByText("Crop tool")).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 2 subtasks done")).toBeInTheDocument();
+    const select = screen.getByLabelText("Status of Profile page");
+    expect(within(select).getByRole("option", { name: "Done (finish subtasks first)" })).toBeDisabled();
+  });
+});

@@ -1322,3 +1322,24 @@ input {
 :root[data-theme="dark"] .hero .button-primary:hover:not(:disabled) {
   background: #f3e3fb;
 }
+
+/* ---------- Summary cards as quick filters ---------- */
+button.stat {
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  width: 100%;
+}
+.stat[aria-pressed="true"] {
+  border-color: var(--tone);
+  box-shadow: 0 0 0 2px var(--tone);
+}
+.hero .stat[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.24);
+  border-color: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.9);
+}
+.hero .stat:focus-visible {
+  outline-color: #fff;
+}

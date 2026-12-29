@@ -60,13 +60,41 @@ export default function TaskListPage() {
   const counts = countByStatus(tasks);
   const filtering = isFiltering(filters);
   const visible = filterTree(tasks, filters);
+  const fullTasks = new Map(flattenTasks(tasks).map(({ task }) => [task.id, task]));
   const cards = flattenTasks(tasks).filter((card) => matches(card.task, filters));
-  const stats = [
-    { label: "All tasks", value: counts.all, tone: "all" },
-    { label: "To-do", value: counts["To-do"], tone: "todo" },
-    { label: "In progress", value: counts["In Progress"], tone: "progress" },
-    { label: "Done", value: counts.Done, tone: "done" },
-    { label: "Unassigned", value: counts.unassigned, tone: "unassigned" },
+  // Each summary card is also a quick filter. "All tasks" clears the status and unassigned filters.
+  const stats: { label: string; value: number; tone: string; active: boolean; apply: () => Filters }[] = [
+    {
+      label: "All tasks",
+      value: counts.all,
+      tone: "all",
+      active: filters.status === "" && filters.assignee !== "unassigned",
+      apply: () => ({
+        ...filters,
+        status: "",
+        assignee: filters.assignee === "unassigned" ? "" : filters.assignee,
+      }),
+    },
+    ...(
+      [
+        ["To-do", "To-do", "todo"],
+        ["In progress", "In Progress", "progress"],
+        ["Done", "Done", "done"],
+      ] as const
+    ).map(([label, status, tone]) => ({
+      label,
+      value: counts[status],
+      tone,
+      active: filters.status === status,
+      apply: (): Filters => ({ ...filters, status: filters.status === status ? "" : status }),
+    })),
+    {
+      label: "Unassigned",
+      value: counts.unassigned,
+      tone: "unassigned",
+      active: filters.assignee === "unassigned",
+      apply: () => ({ ...filters, assignee: filters.assignee === "unassigned" ? "" : "unassigned" }),
+    },
   ];
 
   return (
@@ -84,14 +112,21 @@ export default function TaskListPage() {
 
         <div className="stats">
           {stats.map((stat) => (
-            <div key={stat.label} className={`stat stat-${stat.tone}`}>
+            <button
+              key={stat.label}
+              type="button"
+              className={`stat stat-${stat.tone}`}
+              aria-pressed={stat.active}
+              title={`Show ${stat.label.toLowerCase()}`}
+              onClick={() => setFilters(stat.apply())}
+            >
               <div className="stat-label">{stat.label}</div>
               <div className="stat-value">{stat.value}</div>
               {/* Share of all tasks, as a thin bar under the number. */}
               <div className="stat-bar" aria-hidden="true">
                 <span style={{ width: `${counts.all ? (stat.value / counts.all) * 100 : 0}%` }} />
               </div>
-            </div>
+            </button>
           ))}
         </div>
       </section>
@@ -179,6 +214,7 @@ export default function TaskListPage() {
                   skills={skills}
                   onUpdate={update}
                   matched={filtering ? visible.matched : undefined}
+                  fullTasks={fullTasks}
                 />
               ))}
             </div>

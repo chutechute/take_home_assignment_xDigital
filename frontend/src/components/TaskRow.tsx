@@ -15,6 +15,8 @@ interface Props {
   onUpdate: (taskId: number, changes: TaskChanges) => Promise<boolean>;
   /** While filtering: the ids that match. Other rows are only shown as context, faded. */
   matched?: Set<number>;
+  /** The unfiltered tasks by id, so progress and the Done rule count every subtask, even hidden ones. */
+  fullTasks?: Map<number, Task>;
 }
 
 const STATUS_CLASS: Record<Status, string> = {
@@ -24,12 +26,13 @@ const STATUS_CLASS: Record<Status, string> = {
 };
 
 /** One row for a task, followed by rows for its subtasks (rendered recursively). */
-export default function TaskRow({ task, depth, developers, skills, onUpdate, matched }: Props) {
+export default function TaskRow({ task, depth, developers, skills, onUpdate, matched, fullTasks }: Props) {
   const [expanded, setExpanded] = useState(true);
   const [editing, setEditing] = useState(false);
   const hasSubtasks = task.subtasks.length > 0;
-  const progress = subtaskProgress(task);
-  const allSubtasksDone = task.subtasks.every((sub) => sub.status === "Done");
+  const full = fullTasks?.get(task.id) ?? task;
+  const progress = subtaskProgress(full);
+  const allSubtasksDone = full.subtasks.every((sub) => sub.status === "Done");
 
   return (
     <>
@@ -63,7 +66,7 @@ export default function TaskRow({ task, depth, developers, skills, onUpdate, mat
                 <Icon name="pencil" size={13} />
               </button>
             </div>
-            {hasSubtasks && (
+            {progress.total > 0 && (
               <div className="progress">
                 <div className="progress-track">
                   <div
@@ -146,6 +149,7 @@ export default function TaskRow({ task, depth, developers, skills, onUpdate, mat
             skills={skills}
             onUpdate={onUpdate}
             matched={matched}
+            fullTasks={fullTasks}
           />
         ))}
     </>
