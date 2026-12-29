@@ -106,7 +106,7 @@ cd frontend && npm install && npm test
             PostgreSQL (db container)
 ```
 
-Because nginx serves the frontend and forwards `/api`, the browser only ever talks to one origin, so no CORS setup is needed. In development, Vite's dev server does the same forwarding.
+Because nginx serves the frontend and forwards `/api`, the browser only ever talks to one origin, so no CORS setup is needed. In development, Vite's dev server does the same forwarding. nginx also tells the browser never to reuse an old copy of `index.html`, while the built JS and CSS files (which have a hash in their names) are cached for good; so after a rebuild the first reload already gets the new version, and a missing asset is a plain 404 rather than a blank page.
 
 ### Database schema
 
