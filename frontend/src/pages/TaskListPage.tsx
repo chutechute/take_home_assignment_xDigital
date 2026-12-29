@@ -5,7 +5,6 @@ import Icon from "../components/Icon";
 import FilterBar from "../components/FilterBar";
 import TaskBoard from "../components/TaskBoard";
 import TaskRow from "../components/TaskRow";
-import TeamPanel from "../components/TeamPanel";
 import { filterTree, flattenTasks, isFiltering, matches, NO_FILTERS, type Filters } from "../filters";
 import { countByStatus, withStatus } from "../taskRules";
 import type { Developer, Skill, Status, Task, TaskChanges } from "../types";
@@ -157,12 +156,6 @@ export default function TaskListPage() {
         </div>
       ) : (
         <>
-          <TeamPanel
-            developers={developers}
-            tasks={tasks}
-            selected={typeof filters.assignee === "number" ? filters.assignee : null}
-            onSelect={(id) => setFilters({ ...filters, assignee: id ?? "" })}
-          />
           <div className="toolbar">
             <div className="view-switch" role="group" aria-label="View">
               <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")}>
