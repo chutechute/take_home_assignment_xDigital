@@ -28,6 +28,9 @@ const newTaskSchema: z.ZodType<NewTaskInput> = z.lazy(() =>
   }),
 );
 
+// Optional on POST /tasks: add the new task under an existing one.
+const parentSchema = z.object({ parentId: z.number().int().positive().optional() });
+
 // Body of PATCH /tasks/:id. Every field is optional; send only what changes.
 // developerId: null un-assigns the task. skillIds replaces the required skills.
 const updateTaskSchema = z
@@ -246,8 +249,10 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
   });
 
   // Create a task, optionally with nested subtasks. New tasks start as "To-do", unassigned.
+  // With parentId, the new task is added as a subtask of an existing task.
   router.post("/", async (req, res) => {
     const input = newTaskSchema.parse(req.body);
+    const { parentId } = parentSchema.parse(req.body);
     if (countTasks(input) > MAX_TASKS_PER_REQUEST) {
       throw new HttpError(
         400,
@@ -260,6 +265,18 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
     const unknown = collectSkillIds(input).filter((id) => !skills.some((s) => s.id === id));
     if (unknown.length > 0) throw new HttpError(400, `Unknown skill ID(s): ${unknown.join(", ")}.`);
 
+    if (parentId !== undefined) {
+      const { rows: parent } = await db.query("SELECT status FROM tasks WHERE id = $1", [parentId]);
+      if (parent.length === 0) throw new HttpError(404, "Parent task not found.");
+      // Keeps rule 4.2 true: a Done task never has an unfinished subtask.
+      if (parent[0].status === "Done") {
+        throw new HttpError(
+          422,
+          "Subtasks cannot be added to a task that is Done. Please reopen the task first.",
+        );
+      }
+    }
+
     // Call the LLM before opening the transaction, so a slow LLM doesn't hold a DB connection.
     const withSkills = await fillMissingSkills(input, skills, classify, req.log);
 
@@ -268,7 +285,7 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
     let id: number;
     try {
       await client.query("BEGIN");
-      id = await insertTask(client, withSkills, null);
+      id = await insertTask(client, withSkills, parentId ?? null);
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");

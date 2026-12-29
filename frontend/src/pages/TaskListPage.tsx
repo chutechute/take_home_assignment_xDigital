@@ -7,7 +7,7 @@ import TaskBoard from "../components/TaskBoard";
 import TaskRow from "../components/TaskRow";
 import { filterTree, flattenTasks, isFiltering, matches, NO_FILTERS, type Filters } from "../filters";
 import { countByStatus, withStatus } from "../taskRules";
-import type { Developer, Skill, Status, Task, TaskChanges } from "../types";
+import type { Developer, NewTask, Skill, Status, Task, TaskChanges } from "../types";
 
 export default function TaskListPage() {
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -38,6 +38,19 @@ export default function TaskListPage() {
     setError("");
     try {
       await api.updateTask(taskId, changes);
+      setTasks(await api.getTasks());
+      return true;
+    } catch (err) {
+      setError((err as Error).message);
+      return false;
+    }
+  }
+
+  /** Adds a new subtask (with its own subtasks, if any) under an existing task, then reloads. */
+  async function addSubtask(parentId: number, subtask: NewTask): Promise<boolean> {
+    setError("");
+    try {
+      await api.createTask(subtask, parentId);
       setTasks(await api.getTasks());
       return true;
     } catch (err) {
@@ -203,6 +216,7 @@ export default function TaskListPage() {
                   developers={developers}
                   skills={skills}
                   onUpdate={update}
+                  onAddSubtask={addSubtask}
                   matched={filtering ? visible.matched : undefined}
                   fullTasks={fullTasks}
                 />

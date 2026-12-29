@@ -1,20 +1,28 @@
 import { useState, type FormEvent } from "react";
-import type { Skill, Task, TaskChanges } from "../types";
-import { Sparkle } from "./Icon";
+import type { NewTask, Skill, Task, TaskChanges } from "../types";
+import { hasEmptyTitle, newDraft, toNewTask, type DraftTask } from "./draftTask";
+import Icon, { Sparkle } from "./Icon";
 import SkillPicker from "./SkillPicker";
+import TaskFormNode from "./TaskFormNode";
 
 interface Props {
   task: Task;
   skills: Skill[];
   onSave: (changes: TaskChanges) => Promise<boolean>; // true when the backend accepted it
+  onAddSubtask: (subtask: NewTask) => Promise<boolean>; // true when the backend created it
   onCancel: () => void;
 }
 
-/** Inline form to fix a task's title or required skills (for example, a wrong AI pick). */
-export default function TaskEditor({ task, skills, onSave, onCancel }: Props) {
+/**
+ * Inline form to fix a task's title or required skills (for example, a wrong AI pick),
+ * and to add new subtasks under it.
+ */
+export default function TaskEditor({ task, skills, onSave, onAddSubtask, onCancel }: Props) {
   const [title, setTitle] = useState(task.title);
   const [skillIds, setSkillIds] = useState(task.skills.map((s) => s.id));
+  const [newSubtasks, setNewSubtasks] = useState<DraftTask[]>([]);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -26,13 +34,30 @@ export default function TaskEditor({ task, skills, onSave, onCancel }: Props) {
     // No skills selected means "let AI choose them from the title" (sent as an empty list),
     // also when only the title changed.
     if (skillIds.length === 0 && changes.title !== undefined) changes.skillIds = [];
-    if (Object.keys(changes).length === 0) return onCancel();
+    if (newSubtasks.some(hasEmptyTitle)) {
+      setError("Please enter a title for every new subtask.");
+      return;
+    }
+    if (Object.keys(changes).length === 0 && newSubtasks.length === 0) return onCancel();
 
+    setError("");
     setSaving(true);
-    const ok = await onSave(changes);
+    if (Object.keys(changes).length > 0 && !(await onSave(changes))) return setSaving(false);
+    // Each new subtask is saved on its own. Saved ones leave the form, so after a refusal
+    // (shown above the list) only the rest remain, and saving again never adds one twice.
+    let remaining = newSubtasks;
+    for (const draft of newSubtasks) {
+      if (!(await onAddSubtask(toNewTask(draft)))) {
+        setNewSubtasks(remaining);
+        return setSaving(false);
+      }
+      remaining = remaining.filter((d) => d.key !== draft.key);
+    }
     setSaving(false);
-    if (ok) onCancel();
+    onCancel();
   }
+
+  const canAddSubtasks = task.status !== "Done";
 
   const invalid = title.trim() === "";
 
@@ -61,6 +86,37 @@ export default function TaskEditor({ task, skills, onSave, onCancel }: Props) {
       {skillIds.length === 0 && (
         <p className="disclaimer">
           <Sparkle size={12} /> AI can make mistakes. Check the skills it picks, and edit them if needed.
+        </p>
+      )}
+      <div className="editor-subtasks">
+        <span className="field-label">New subtasks</span>
+        {newSubtasks.map((draft, i) => (
+          <TaskFormNode
+            key={draft.key}
+            draft={draft}
+            label={`+${i + 1}`}
+            skills={skills}
+            onChange={(changed) =>
+              setNewSubtasks(newSubtasks.map((d) => (d.key === changed.key ? changed : d)))
+            }
+            onRemove={() => setNewSubtasks(newSubtasks.filter((d) => d.key !== draft.key))}
+          />
+        ))}
+        {canAddSubtasks ? (
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={() => setNewSubtasks([...newSubtasks, newDraft()])}
+          >
+            <Icon name="plus" size={14} /> Add subtask
+          </button>
+        ) : (
+          <span className="muted">Reopen this task to add subtasks.</span>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="alert">
+          {error}
         </p>
       )}
       <div className="editor-actions">

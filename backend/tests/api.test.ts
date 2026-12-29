@@ -314,6 +314,42 @@ describe("editing tasks", () => {
   });
 });
 
+describe("adding subtasks to an existing task", () => {
+  it("adds a subtask, with its own subtasks, under an existing task", async () => {
+    const parent = await createTask({ title: "Profile", skillIds: [FRONTEND] });
+    const res = await request(app)
+      .post("/api/tasks")
+      .send({
+        parentId: parent.id,
+        title: "Upload API",
+        subtasks: [{ title: "Resize", skillIds: [BACKEND] }],
+      });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ parentId: parent.id, skills: [{ name: "Backend" }], skillsByAi: true });
+    const tree = await request(app).get(`/api/tasks/${parent.id}`);
+    expect(tree.body.subtasks[0]).toMatchObject({ title: "Upload API", subtasks: [{ title: "Resize" }] });
+  });
+
+  it("refuses a missing parent, and a parent that is Done", async () => {
+    expect(
+      (
+        await request(app)
+          .post("/api/tasks")
+          .send({ parentId: 999, title: "x", skillIds: [1] })
+      ).status,
+    ).toBe(404);
+    const done = await createTask({ title: "Finished", skillIds: [FRONTEND] });
+    await request(app).patch(`/api/tasks/${done.id}`).send({ status: "Done" });
+    const res = await request(app)
+      .post("/api/tasks")
+      .send({ parentId: done.id, title: "More", skillIds: [1] });
+    expect(res.status).toBe(422);
+    expect(res.body.error).toBe(
+      "Subtasks cannot be added to a task that is Done. Please reopen the task first.",
+    );
+  });
+});
+
 describe("changing status", () => {
   it("changes the status", async () => {
     const task = await createTask({ title: "t", skillIds: [BACKEND] });

@@ -17,7 +17,9 @@ export const api = {
   getTasks: () => request<Task[]>("/tasks"),
   getDevelopers: () => request<Developer[]>("/developers"),
   getSkills: () => request<Skill[]>("/skills"),
-  createTask: (task: NewTask) => request<Task>("/tasks", { method: "POST", body: JSON.stringify(task) }),
+  /** With parentId, the task is added as a subtask of an existing task. */
+  createTask: (task: NewTask, parentId?: number) =>
+    request<Task>("/tasks", { method: "POST", body: JSON.stringify({ ...task, parentId }) }),
   updateTask: (id: number, changes: TaskChanges) =>
     request<Task>(`/tasks/${id}`, { method: "PATCH", body: JSON.stringify(changes) }),
 };

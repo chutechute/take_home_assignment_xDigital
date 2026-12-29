@@ -484,3 +484,51 @@ describe("Filtering keeps the subtask rules", () => {
     expect(within(select).getByRole("option", { name: "Done (finish subtasks first)" })).toBeDisabled();
   });
 });
+
+describe("Adding subtasks from the editor", () => {
+  it("adds a new subtask under an existing task", async () => {
+    const user = userEvent.setup();
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Edit Profile page" }));
+    const editor = screen.getByRole("form", { name: "Edit Profile page" });
+    await user.click(within(editor).getByRole("button", { name: "Add subtask" }));
+    await user.type(within(editor).getByLabelText("Title of task +1"), "Crop tool");
+    await user.click(within(editor).getByRole("button", { name: "Save changes" }));
+
+    const post = fetchMock.mock.calls.find(([, options]) => options?.method === "POST");
+    expect(JSON.parse(post![1].body)).toEqual({
+      title: "Crop tool",
+      skillIds: [],
+      subtasks: [],
+      parentId: 1,
+    });
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
+    expect(screen.queryByRole("form", { name: "Edit Profile page" })).not.toBeInTheDocument();
+  });
+
+  it("asks for a title before saving a new subtask", async () => {
+    const user = userEvent.setup();
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Edit Profile page" }));
+    const editor = screen.getByRole("form", { name: "Edit Profile page" });
+    await user.click(within(editor).getByRole("button", { name: "Add subtask" }));
+    await user.click(within(editor).getByRole("button", { name: "Save changes" }));
+    expect(within(editor).getByRole("alert")).toHaveTextContent(
+      "Please enter a title for every new subtask.",
+    );
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+  });
+
+  it("doesn't offer new subtasks on a Done task", async () => {
+    const user = userEvent.setup();
+    const done = [{ ...tasks[0], status: "Done" as const, subtasks: [] }];
+    fetchMock.mockImplementation((url: string) =>
+      json(url === "/api/tasks" ? done : url === "/api/developers" ? developers : skills),
+    );
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Edit Profile page" }));
+    const editor = screen.getByRole("form", { name: "Edit Profile page" });
+    expect(within(editor).queryByRole("button", { name: "Add subtask" })).not.toBeInTheDocument();
+    expect(within(editor).getByText("Reopen this task to add subtasks.")).toBeInTheDocument();
+  });
+});

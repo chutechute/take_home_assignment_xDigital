@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { qualifiedDevelopers, subtaskProgress } from "../taskRules";
-import type { Developer, Skill, Status, Task, TaskChanges } from "../types";
+import type { Developer, NewTask, Skill, Status, Task, TaskChanges } from "../types";
 import { STATUSES } from "../types";
 import Avatar from "./Avatar";
 import Icon from "./Icon";
@@ -13,6 +13,7 @@ interface Props {
   developers: Developer[];
   skills: Skill[];
   onUpdate: (taskId: number, changes: TaskChanges) => Promise<boolean>;
+  onAddSubtask: (parentId: number, subtask: NewTask) => Promise<boolean>;
   /** While filtering: the ids that match. Other rows are only shown as context, faded. */
   matched?: Set<number>;
   /** The unfiltered tasks by id, so progress and the Done rule count every subtask, even hidden ones. */
@@ -26,7 +27,16 @@ const STATUS_CLASS: Record<Status, string> = {
 };
 
 /** One row for a task, followed by rows for its subtasks (rendered recursively). */
-export default function TaskRow({ task, depth, developers, skills, onUpdate, matched, fullTasks }: Props) {
+export default function TaskRow({
+  task,
+  depth,
+  developers,
+  skills,
+  onUpdate,
+  onAddSubtask,
+  matched,
+  fullTasks,
+}: Props) {
   const [expanded, setExpanded] = useState(true);
   const [editing, setEditing] = useState(false);
   const hasSubtasks = task.subtasks.length > 0;
@@ -133,6 +143,7 @@ export default function TaskRow({ task, depth, developers, skills, onUpdate, mat
               task={task}
               skills={skills}
               onSave={(changes) => onUpdate(task.id, changes)}
+              onAddSubtask={(subtask) => onAddSubtask(task.id, subtask)}
               onCancel={() => setEditing(false)}
             />
           </div>
@@ -148,6 +159,7 @@ export default function TaskRow({ task, depth, developers, skills, onUpdate, mat
             developers={developers}
             skills={skills}
             onUpdate={onUpdate}
+            onAddSubtask={onAddSubtask}
             matched={matched}
             fullTasks={fullTasks}
           />

@@ -1,19 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
-import { newDraft, type DraftTask } from "../components/draftTask";
+import { hasEmptyTitle, newDraft, toNewTask, type DraftTask } from "../components/draftTask";
 import Icon, { Sparkle } from "../components/Icon";
 import TaskFormNode from "../components/TaskFormNode";
-import type { NewTask, Skill } from "../types";
-
-/** Drops the React-only `key`, giving the shape the API expects. */
-function toNewTask({ title, skillIds, subtasks }: DraftTask): NewTask {
-  return { title: title.trim(), skillIds, subtasks: subtasks.map(toNewTask) };
-}
-
-function hasEmptyTitle(draft: DraftTask): boolean {
-  return draft.title.trim() === "" || draft.subtasks.some(hasEmptyTitle);
-}
+import type { Skill } from "../types";
 
 /** Every draft in the tree, the root included. */
 function flatten(draft: DraftTask): DraftTask[] {
