@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import type { Skill, Task, TaskChanges } from "../types";
+import { Sparkle } from "./Icon";
 import SkillPicker from "./SkillPicker";
 
 interface Props {
@@ -22,6 +23,9 @@ export default function TaskEditor({ task, skills, onSave, onCancel }: Props) {
     if (title.trim() !== task.title) changes.title = title.trim();
     const before = task.skills.map((s) => s.id).sort();
     if ([...skillIds].sort().join() !== before.join()) changes.skillIds = skillIds;
+    // No skills selected means "let AI choose them from the title" (sent as an empty list),
+    // also when only the title changed.
+    if (skillIds.length === 0 && changes.title !== undefined) changes.skillIds = [];
     if (Object.keys(changes).length === 0) return onCancel();
 
     setSaving(true);
@@ -30,7 +34,7 @@ export default function TaskEditor({ task, skills, onSave, onCancel }: Props) {
     if (ok) onCancel();
   }
 
-  const invalid = title.trim() === "" || skillIds.length === 0;
+  const invalid = title.trim() === "";
 
   return (
     <form className="task-editor" onSubmit={handleSubmit} aria-label={`Edit ${task.title}`}>
@@ -48,8 +52,17 @@ export default function TaskEditor({ task, skills, onSave, onCancel }: Props) {
       <div className="skill-picker">
         <span className="field-label">Skills</span>
         <SkillPicker skills={skills} selected={skillIds} onChange={setSkillIds} />
-        {skillIds.length === 0 && <span className="muted">Please select at least one skill</span>}
+        {skillIds.length === 0 && (
+          <span className="ai-hint">
+            <Sparkle size={12} /> No skills selected: AI will choose them from the title
+          </span>
+        )}
       </div>
+      {skillIds.length === 0 && (
+        <p className="disclaimer">
+          <Sparkle size={12} /> AI can make mistakes. Check the skills it picks, and edit them if needed.
+        </p>
+      )}
       <div className="editor-actions">
         <button type="button" className="button button-ghost" onClick={onCancel}>
           Cancel

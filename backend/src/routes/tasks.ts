@@ -33,7 +33,8 @@ const newTaskSchema: z.ZodType<NewTaskInput> = z.lazy(() =>
 const updateTaskSchema = z
   .object({
     title: z.string().trim().min(1, "Please enter a title").max(500).optional(),
-    skillIds: z.array(z.number().int().positive()).min(1, "Please select at least one skill").optional(),
+    // An empty list means "let AI choose the skills from the title", as when creating a task.
+    skillIds: z.array(z.number().int().positive()).optional(),
     status: z.enum(STATUSES).optional(),
     developerId: z.number().int().positive().nullable().optional(),
   })
@@ -283,11 +284,12 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
   // Edit a task: title, required skills, status and/or assignee, enforcing the business rules.
   router.patch("/:id", async (req, res) => {
     const id = parseId(req.params.id);
-    const { title, skillIds, status, developerId } = updateTaskSchema.parse(req.body);
+    const { title, status, developerId, ...body } = updateTaskSchema.parse(req.body);
+    let skillIds = body.skillIds;
     if (title !== undefined) checkHiddenCharacters([title], req.log);
 
     const { rows } = await db.query(
-      `SELECT t.id, t.status, t.developer_id, p.status AS parent_status
+      `SELECT t.id, t.title, t.status, t.developer_id, p.status AS parent_status
        FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id
        WHERE t.id = $1`,
       [id],
@@ -299,6 +301,16 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
       const { rows: known } = await db.query("SELECT id FROM skills WHERE id = ANY($1)", [skillIds]);
       const unknown = skillIds.filter((sid) => !known.some((k) => k.id === sid));
       if (unknown.length > 0) throw new HttpError(400, `Unknown skill ID(s): ${unknown.join(", ")}.`);
+    }
+
+    // No skills picked: the LLM identifies them from the (new) title, with the same guardrails
+    // as creating a task. A flagged title is refused with 422 and nothing is changed.
+    let skillsByAi = false;
+    if (skillIds && skillIds.length === 0) {
+      const { rows: allSkills } = await db.query("SELECT id, name FROM skills ORDER BY id");
+      const picked = await fillMissingSkills({ title: title ?? current.title }, allSkills, classify, req.log);
+      skillIds = picked.skillIds;
+      skillsByAi = picked.skillsByAi;
     }
 
     // The assignee after this change must have every skill required after this change.
@@ -348,12 +360,12 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
         [id, title ?? null, status ?? null, developerId !== undefined, developerId ?? null],
       );
       if (skillIds) {
-        // Skills picked by a person replace the old ones, AI-identified or not.
+        // The new skills (picked by a person, or by the LLM when none were picked) replace the old ones.
         await client.query("DELETE FROM task_skills WHERE task_id = $1", [id]);
         for (const skillId of new Set(skillIds)) {
           await client.query("INSERT INTO task_skills (task_id, skill_id) VALUES ($1, $2)", [id, skillId]);
         }
-        await client.query("UPDATE tasks SET skills_by_ai = false WHERE id = $1", [id]);
+        await client.query("UPDATE tasks SET skills_by_ai = $2 WHERE id = $1", [id, skillsByAi]);
       }
       await client.query("COMMIT");
     } catch (err) {

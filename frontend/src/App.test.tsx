@@ -298,16 +298,28 @@ describe("Other list states", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("An unexpected error occurred");
   });
 
-  it("can't save an edit with no skills, and Cancel closes the editor", async () => {
+  it("lets AI choose the skills when none are selected in the editor, and Cancel closes it", async () => {
     const user = userEvent.setup();
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "PATCH") return json(tasks[0]);
+      return json(url === "/api/tasks" ? tasks : url === "/api/developers" ? developers : skills);
+    });
     renderAt("/");
     await user.click(await screen.findByRole("button", { name: "Edit Upload API" }));
-    const editor = screen.getByRole("form", { name: "Edit Upload API" });
+    let editor = screen.getByRole("form", { name: "Edit Upload API" });
     await user.click(within(editor).getByRole("checkbox", { name: "Backend" }));
-    expect(within(editor).getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(within(editor).getByText(/AI will choose them from the title/)).toBeInTheDocument();
+    expect(within(editor).getByText(/AI can make mistakes/)).toBeInTheDocument();
     await user.click(within(editor).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("form", { name: "Edit Upload API" })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "Edit Upload API" }));
+    editor = screen.getByRole("form", { name: "Edit Upload API" });
+    await user.click(within(editor).getByRole("checkbox", { name: "Backend" }));
+    await user.click(within(editor).getByRole("button", { name: "Save changes" }));
+    const patch = fetchMock.mock.calls.find(([, options]) => options?.method === "PATCH");
+    expect(JSON.parse(patch![1].body)).toEqual({ skillIds: [] });
   });
 
   it("removes a subtask from the create form", async () => {
