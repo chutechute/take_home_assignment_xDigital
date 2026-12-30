@@ -422,6 +422,13 @@ input {
   align-items: flex-start;
   gap: 8px;
 }
+.task-title,
+.card-title,
+.card-parent,
+.card-assignee {
+  /* A long word or URL with no spaces wraps instead of running over the other columns. */
+  overflow-wrap: anywhere;
+}
 .task-title {
   font-size: 14px;
   font-weight: 600;
