@@ -13,7 +13,7 @@ A full-stack app for creating tasks (with nested subtasks), assigning them to de
 | Database  | PostgreSQL 17                                                   |
 | LLM       | `openai/gpt-oss-20b` on the Groq API (strict structured output) |
 | Runs with | Docker Compose                                                  |
-| Quality   | 135 automated tests, lint, format and type checks in CI         |
+| Quality   | 136 automated tests, lint, format and type checks in CI         |
 
 ## Contents
 
@@ -65,7 +65,7 @@ The backend creates the tables and seeds the developers and skills on start-up, 
 | 6. Containers   | Whole solution runs with `docker compose`                                         | `docker-compose.yml`, multi-stage `Dockerfile`s, health checks                                             |
 | 7. Deliverables | Public repo with a README on setup, system design, API and libraries              | This README: [system design](#system-design), [API](#api), [libraries](#libraries-and-why)                 |
 
-Beyond the brief: editing and deleting tasks, a board view with drag and drop, search and filters, dark mode, structured logging, rate limiting, CI, and 135 tests.
+Beyond the brief: editing and deleting tasks, a board view with drag and drop, search and filters, dark mode, structured logging, rate limiting, CI, and 136 tests.
 
 ## Configuration
 
@@ -127,7 +127,7 @@ npm run lint && npm run format:check && npm run typecheck
 cd frontend && npm install && npm test
 ```
 
-**135 tests in total.** Every one runs in CI on each push, together with lint, format check and type check.
+**136 tests in total.** Every one runs in CI on each push, together with lint, format check and type check.
 
 | Suite                             | Tests | What it proves                                                                                 |
 | --------------------------------- | ----: | ---------------------------------------------------------------------------------------------- |
@@ -135,7 +135,7 @@ cd frontend && npm install && npm test
 | `backend/tests/llm.test.ts`       |     6 | The Groq request (prompt, strict schema, timeout) and parsing its answer, with `fetch` mocked. |
 | `backend/tests/logger.test.ts`    |     2 | The API key never reaches the logs; request ids are returned.                                  |
 | `backend/tests/tree.test.ts`      |     3 | Flat rows become the right nested task tree.                                                   |
-| `frontend/src/App.test.tsx`       |    43 | What a user sees and does, with React Testing Library and a faked API. Grouped below.          |
+| `frontend/src/App.test.tsx`       |    44 | What a user sees and does, with React Testing Library and a faked API. Grouped below.          |
 | `frontend/src/taskRules, filters` |    12 | Pure helpers: qualified developers, subtask progress, counts, search and filters.              |
 
 What the integration and component tests cover:
@@ -417,7 +417,7 @@ A **single-page application** (React Router): the browser loads the app once, an
 - **Board view**: To-do, In Progress and Done columns, with every task and subtask as a card. Drag a card, or use its menu (works by keyboard). A card moves at once; if the backend refuses, it snaps back and the reason is shown.
 - **Status and assignee** are dropdowns that save straight away. The assignee list only shows developers with every required skill, and "Done" is disabled until every subtask is Done.
 - **Editing**: the pencil next to a title opens an inline editor for the title and skills (for example to fix a wrong AI pick). Clearing every skill hands the choice back to the AI. The editor can also add subtasks, except under a Done task; the edit and the new subtasks are saved together in one request. The editor stays open with what was typed when switching to the board and back, and **Delete task** asks once more, naming how many subtasks go with it.
-- **Needs skills**: a task whose skills the AI couldn't identify gets an orange **Needs skills** tag, and its assignee menu stays disabled until skills are picked. After creating such tasks, the list says so straight away.
+- **Needs skills**: a task whose skills the AI couldn't identify gets an orange **Needs skills** tag, and its assignee menu stays disabled until skills are picked. After creating such tasks, the list says so straight away, and so does the editor when a save leaves a task without skills.
 - **Long and deep content**: long titles wrap inside their column, and indentation stops after 6 levels (deeper subtasks show their level, such as `L8`).
 - **Errors** appear where the user is looking: inside the editor for an edit, and in a message box at the bottom of the window for a status or assignee change. After a refused change the list reloads, so a task changed or deleted elsewhere is shown as it really is.
 
@@ -455,7 +455,7 @@ Each item below can be seen in the code.
 - **Observability:** structured logs with request ids (see Logging).
 - **Concurrency safety:** business rules are checked inside the transaction after row locks, so simultaneous requests can't break them (tested).
 - **Resilience:** LLM timeout and fallback, database health checks in Docker Compose, the frontend waits for a healthy backend, and graceful shutdown on `SIGTERM`.
-- **Automated tests:** 80 backend and 55 frontend tests (integration, unit and component).
+- **Automated tests:** 80 backend and 56 frontend tests (integration, unit and component).
 - **Code quality tooling:** oxlint for linting, Prettier for formatting (`.editorconfig` too), and `tsc` for type checks, with `npm run lint`, `format:check` and `typecheck` scripts.
 - **Continuous integration:** `.github/workflows/ci.yml` runs lint, format check, type check and tests (with a PostgreSQL service) on every push and pull request.
 - **Small, reproducible containers:** multi-stage Docker builds, `npm ci` from lock files, dependency install cached before the code is copied.

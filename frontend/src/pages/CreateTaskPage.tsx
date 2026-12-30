@@ -4,7 +4,8 @@ import { api } from "../api";
 import { hasEmptyTitle, newDraft, toNewTask, type DraftTask } from "../components/draftTask";
 import Icon, { Sparkle } from "../components/Icon";
 import TaskFormNode from "../components/TaskFormNode";
-import type { Skill, Task } from "../types";
+import { countWithoutSkills, missingSkillsNotice } from "../taskRules";
+import type { Skill } from "../types";
 
 /** Every draft in the tree, the root included. */
 function flatten(draft: DraftTask): DraftTask[] {
@@ -41,13 +42,7 @@ export default function CreateTaskPage() {
       // Tasks left without skills are ones the AI couldn't identify (for example it was
       // unavailable). Say so on the list, instead of leaving it to be found later.
       const missing = countWithoutSkills(created);
-      navigate("/", {
-        state: missing
-          ? {
-              notice: `The skills of ${missing === 1 ? "1 task" : `${missing} tasks`} could not be identified automatically. Use the edit button to pick them before assigning.`,
-            }
-          : undefined,
-      });
+      navigate("/", { state: missing ? { notice: missingSkillsNotice(missing) } : undefined });
     } catch (err) {
       setError((err as Error).message);
       setSaving(false);
@@ -104,11 +99,5 @@ export default function CreateTaskPage() {
         </Link>
       </aside>
     </form>
-  );
-}
-
-function countWithoutSkills(task: Task): number {
-  return (
-    (task.skills.length === 0 ? 1 : 0) + task.subtasks.reduce((n, sub) => n + countWithoutSkills(sub), 0)
   );
 }

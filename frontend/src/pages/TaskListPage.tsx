@@ -6,7 +6,7 @@ import FilterBar from "../components/FilterBar";
 import TaskBoard from "../components/TaskBoard";
 import TaskRow from "../components/TaskRow";
 import { filterTree, flattenTasks, isFiltering, matches, NO_FILTERS, type Filters } from "../filters";
-import { countByStatus, withStatus } from "../taskRules";
+import { countByStatus, countWithoutSkills, missingSkillsNotice, withStatus } from "../taskRules";
 import type { Developer, Skill, Status, Task, TaskChanges } from "../types";
 
 export default function TaskListPage() {
@@ -69,8 +69,22 @@ export default function TaskListPage() {
     return !refused;
   }
 
-  // The editor shows a refusal inside its own form, next to what the user typed.
-  const editTask = (taskId: number, changes: TaskChanges) => save(() => api.updateTask(taskId, changes));
+  /**
+   * Saves an edit from the editor. A refusal is shown inside the editor, next to what the user
+   * typed. If the edit asked the AI for skills (cleared skills or new subtasks) and some tasks
+   * still have none, the AI couldn't identify them. The editor closes, so the page says so
+   * instead of leaving the user to notice later.
+   */
+  async function editTask(taskId: number, changes: TaskChanges): Promise<string | null> {
+    let saved: Task | undefined;
+    const refused = await save(async () => {
+      saved = await api.updateTask(taskId, changes);
+    });
+    const askedAi = changes.skillIds?.length === 0 || changes.subtasks !== undefined;
+    const missing = saved && askedAi ? countWithoutSkills(saved) : 0;
+    if (!refused && missing > 0) setError(missingSkillsNotice(missing));
+    return refused;
+  }
 
   /** Deletes a task and its subtasks; resolves to the refusal message, or null. */
   const deleteTask = (taskId: number) => save(() => api.deleteTask(taskId));

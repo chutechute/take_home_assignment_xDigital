@@ -551,7 +551,7 @@ describe("Adding subtasks from the editor", () => {
     const user = userEvent.setup();
     let loads = 0;
     fetchMock.mockImplementation((url: string, options?: RequestInit) => {
-      if (options?.method === "POST") return json(tasks[0], 201);
+      if (options?.method === "PATCH") return json(tasks[0]);
       if (url === "/api/tasks") return ++loads === 1 ? json(tasks) : json({ error: "Gateway down" }, 502);
       return json(url === "/api/developers" ? developers : skills);
     });
@@ -671,7 +671,7 @@ describe("Tester's findings", () => {
     await user.type(await screen.findByLabelText("Title of task 1"), "Mystery task");
     await user.click(screen.getByRole("button", { name: /^Save/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The skills of 1 task could not be identified automatically.",
+      "Saved, but the skills of 1 task could not be identified automatically.",
     );
   });
 
@@ -712,5 +712,22 @@ describe("Tester's findings", () => {
     expect(await screen.findByText("L8")).toBeInTheDocument();
     const cell = (name: string) => screen.getByText(name).closest(".cell-title") as HTMLElement;
     expect(cell("Level 8").style.paddingLeft).toBe(cell("Level 6").style.paddingLeft);
+  });
+
+  it("says so when an edit saved but the AI couldn't pick the skills", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "PATCH") return json({ ...noSkills, title: "Mystery task v2" });
+      return json(url === "/api/tasks" ? [noSkills] : url === "/api/developers" ? developers : skills);
+    });
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Edit Mystery task" }));
+    const editor = screen.getByRole("form", { name: "Edit Mystery task" });
+    await user.type(within(editor).getByLabelText("Title"), " v2");
+    await user.click(within(editor).getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Saved, but the skills of 1 task could not be identified automatically.",
+    );
+    expect(screen.queryByRole("form", { name: "Edit Mystery task" })).not.toBeInTheDocument();
   });
 });

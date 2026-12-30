@@ -43,3 +43,15 @@ export function withStatus(tasks: Task[], taskId: number, status: Task["status"]
       : { ...task, subtasks: withStatus(task.subtasks, taskId, status) },
   );
 }
+
+/** Counts the tasks in a tree (the task itself included) that have no skills. */
+export function countWithoutSkills(task: Task): number {
+  return (
+    (task.skills.length === 0 ? 1 : 0) + task.subtasks.reduce((n, sub) => n + countWithoutSkills(sub), 0)
+  );
+}
+
+/** Tells the user that the AI couldn't pick skills for some tasks, and what to do. */
+export function missingSkillsNotice(count: number): string {
+  return `Saved, but the skills of ${count === 1 ? "1 task" : `${count} tasks`} could not be identified automatically. Use the edit button to pick them before assigning.`;
+}
