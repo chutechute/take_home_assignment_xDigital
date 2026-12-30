@@ -24,6 +24,7 @@ A full-stack app for creating tasks (with nested subtasks), assigning them to de
 - [System design](#system-design): [request flow](#how-a-request-flows), [architecture](#architecture), [database](#database-schema), [business rules](#business-rules-enforced-in-the-backend), [LLM](#llm-skill-identification-part-5), [guardrails](#llm-guardrails)
 - [Logging](#logging) · [API](#api) · [Frontend](#frontend)
 - [Coding practices](#coding-practices) · [Libraries and why](#libraries-and-why)
+- Deeper docs: [testing](docs/testing.md) · [guardrails](docs/guardrails.md) · [frontend](docs/frontend.md) · [engineering practices and logging](docs/engineering.md)
 - [Assumptions](#assumptions) · [What I would add with more time](#what-i-would-add-with-more-time) · [Project structure](#project-structure)
 
 ---
@@ -127,29 +128,7 @@ npm run lint && npm run format:check && npm run typecheck
 cd frontend && npm install && npm test
 ```
 
-**136 tests in total.** Every one runs in CI on each push, together with lint, format check and type check.
-
-| Suite                             | Tests | What it proves                                                                                 |
-| --------------------------------- | ----: | ---------------------------------------------------------------------------------------------- |
-| `backend/tests/api.test.ts`       |    69 | Every route through real HTTP calls against a real PostgreSQL, with a fake LLM. Grouped below. |
-| `backend/tests/llm.test.ts`       |     6 | The Groq request (prompt, strict schema, timeout) and parsing its answer, with `fetch` mocked. |
-| `backend/tests/logger.test.ts`    |     2 | The API key never reaches the logs; request ids are returned.                                  |
-| `backend/tests/tree.test.ts`      |     3 | Flat rows become the right nested task tree.                                                   |
-| `frontend/src/App.test.tsx`       |    44 | What a user sees and does, with React Testing Library and a faked API. Grouped below.          |
-| `frontend/src/taskRules, filters` |    12 | Pure helpers: qualified developers, subtask progress, counts, search and filters.              |
-
-What the integration and component tests cover:
-
-| Area               | Covered                                                                                                                                                                                                                                                     |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Reading            | Tasks with nested subtasks in order, developers and skills, 404s and invalid ids                                                                                                                                                                            |
-| Creating           | Nested trees in one transaction, adding several subtasks to an existing task, refusing a Done or missing parent                                                                                                                                             |
-| Business rules     | Assignment by skill (also when skills change), the Done rule at any depth, no reopening under a Done parent, deleting tasks with their subtasks                                                                                                             |
-| Requests at once   | Closing a parent while its subtask is reopened, assigning while skills change, a parent closed while the LLM works: the rules still hold                                                                                                                    |
-| LLM                | One call per request, skills picked for titles without them, flagged titles refused, failures handled (save without skills on create, 503 and skills kept on edit)                                                                                          |
-| Input and security | Length and count limits, hidden characters (but Persian text and emoji allowed), unknown fields, SQL injection and HTML titles stored harmlessly, 4xx instead of 500 for bad input, rate limit                                                              |
-| Operations         | Health check fails when the database is down; logs never contain the API key                                                                                                                                                                                |
-| User interface     | Listing, filtering and the summary cards, assigning and status changes, the board with drag and drop and snap-back, creating nested tasks, editing, deleting with a confirmation, error messages shown where the user is looking, dark mode, not-found page |
+**136 tests in total**, all run in CI on every push with lint, format and type checks. They cover every route against a real PostgreSQL, the business rules under simultaneous requests, LLM failures and guardrails, and what a user sees and does in the UI. The full breakdown is in [docs/testing.md](docs/testing.md).
 
 ---
 
@@ -274,37 +253,11 @@ How it works:
 
 ### LLM guardrails
 
-The LLM's answer affects data, so its role is kept small and checked:
-
-Detection can't be perfect: an LLM can miss a cleverly worded attempt or, rarely, flag an honest title, and an IP-based rate limit can be shared by people behind one network. So detection is a helpful extra, and the real protection is the rest of this table: the model can only ever return skill names from a fixed list, it never assigns anyone, and every rule is enforced by code.
-
-| Risk                                                                                                                                                                                                             | Guardrail                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Where                                     |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| The LLM makes a decision it shouldn't                                                                                                                                                                            | It only **suggests skills**. Assigning a developer is always a person's choice, checked by code against the skills.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `routes/tasks.ts`                         |
-| The answer is malformed or invented                                                                                                                                                                              | **Structured output**: the strict JSON schema only allows skill names from the database (`enum`), and `parseResponse()` checks the answer again.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `llm.ts`                                  |
-| Prompt injection in a task title (e.g. "ignore your instructions")                                                                                                                                               | Instructions go in the **system message**; titles go in the user message inside `<task>` tags, with `<` `>` removed so a title can't close its tag, and the model is told to treat them as data. Even if it were fooled, the enum means it can only pick a wrong skill.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `llm.ts`                                  |
-| Attacks through a title: prompt injection, jailbreak role-play ("pretend you are..."), attempts to reveal the prompt or keys, instructions hidden in encoded text or another language, or junk that isn't a task | **Detection with a clear error:** the same single LLM call also returns a `suspicious` flag per title (in the strict schema, so no extra request). A flagged title is refused with `422`: `Unable to process the title "…". It does not appear to be a valid task description. Please revise the title or select the required skills manually.` Nothing is saved, the form keeps what was typed, and the attempt is logged. The prompt says short genuine titles ("Fix login bug") and tasks _about_ security are fine. Titles with user-picked skills never reach the LLM, so they aren't checked by it.                                                                                                                                                                                                                          | `llm.ts`, `routes/tasks.ts`               |
-| Invisible characters that hide text from people but not from the LLM                                                                                                                                             | **Checked by code, no LLM needed:** titles containing zero-width, text-direction or control characters (Unicode categories `Cf` and `Cc`, except tabs and line breaks) are refused, on create and on edit, with `The title "…" contains hidden or control characters. Please retype the title without them.` The zero-width joiner and non-joiner are allowed, because family emoji and languages such as Persian need them and they can't hide text on their own.                                                                                                                                                                                                                                                                                                                                                                 | `routes/tasks.ts`                         |
-| SQL injection and XSS in titles (e.g. `'); DROP TABLE tasks; --`, `<script>`)                                                                                                                                    | Not blocked, because they are harmless here: every query uses parameters (`$1`), so text is never run as SQL, and React escapes text, so HTML is shown as plain text and never run. Tests store and display such titles to prove it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | all queries, React                        |
-| Flooding / using up the shared LLM quota                                                                                                                                                                         | **Rate limit:** each client (IP address) can make at most 10 requests a minute that may call the LLM (`CREATE_LIMIT_PER_MINUTE`), matching the free Groq limit: only requests with at least one task without skills count. Tasks whose skills were all picked by hand, status and assignee changes never call the LLM, so they aren't limited. More get `429` with `Too many tasks have been created or edited in a short time. Please wait a minute and try again.` nginx passes on the browser's address (`X-Forwarded-For`) and Express trusts that one proxy hop, so users are counted separately; the backend's port isn't published, so that header can't be faked by calling the backend directly. Also: one LLM call per request, titles capped at 500 characters, at most 50 tasks per request, request bodies at 100 KB. | `app.ts`, `nginx.conf`, `routes/tasks.ts` |
-| The LLM is slow or down                                                                                                                                                                                          | 15-second timeout; on any failure (including a rate limit) new tasks are still saved, without skills, and a warning is logged. An edit that needed the AI is refused with `503` instead, so existing skills are never lost.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `llm.ts`, `routes/tasks.ts`               |
-| People can't tell what the AI did                                                                                                                                                                                | Each task stores `skills_by_ai`, returned as `skillsByAi`, so the UI can mark AI-identified skills. Skills a user picks are never changed by the LLM.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `schema.ts`                               |
-| The API key leaks                                                                                                                                                                                                | It's only read from the environment, never sent to the browser or logged (see Logging).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `server.ts`, `logger.ts`                  |
-
-**Why titles with hand-picked skills aren't checked by the AI.** The `suspicious` check protects the LLM: it stops a title from steering the skill pick. When the user picks the skills, no AI reads the title, so there is nothing for an attack to steer; those titles still get the checks that matter for the app itself (hidden characters, length, parameterised SQL, and React escaping against XSS). Judging whether a title is appropriate (rude or meaningless text) is content moderation, which the brief doesn't ask for. Doing it with the LLM would cost a Groq call on every save, use up the shared free quota faster, and make saving slow or fail when Groq is down. A real product would add moderation together with user accounts, so a person is accountable for what they write.
+The LLM only suggests skills from a fixed list, never assigns anyone, and every answer is checked by code. Titles that look like instructions to an AI, requests for secrets or junk are refused with `422`; hidden characters are refused without asking the LLM; requests that call the LLM are rate-limited per client; and failures never lose data. The risk-by-risk table is in [docs/guardrails.md](docs/guardrails.md).
 
 ## Logging
 
-The backend writes **structured JSON logs** with [pino](https://getpino.io), one line per event, so they can be searched and filtered (e.g. by `docker compose logs backend`). Set `LOG_PRETTY=true` for readable lines locally.
-
-- **Every request** is logged when it finishes: method, URL, status code and time taken. 4xx are logged as `warn`, 5xx as `error`.
-- **Request ids:** each request gets an id (or reuses the caller's `X-Request-Id`). It's returned in the `X-Request-Id` response header and included in every log line for that request, so all logs of one request can be found together.
-- **LLM calls:** each one is logged with the task title (first 80 characters), the skills returned and how long it took; failures are logged as warnings with the error.
-- **Business events:** tasks created (ids and how many), updated (what changed) and deleted (with how many subtasks). Rejected requests are logged with the reason, e.g. `Alice cannot be assigned to this task. Missing required skill(s): Backend.`, and suspected attacks are logged as `Possible LLM attack: request refused` or `Hidden characters in title: request refused` with the titles, and rate-limited requests as `Rate limit reached` with the client address.
-- **Errors:** unexpected errors are logged with their stack trace; the client only gets `An unexpected error occurred. Please try again later.` Start-up failures (e.g. the database is unreachable) and unhandled promise rejections are logged before the process exits.
-- **No secrets:** the Groq key is never passed to the logger (start-up only logs whether it is set and which model), and pino's `redact` option blanks `apiKey`, `GROQ_API_KEY`, `authorization` and cookie fields if they ever are. A test checks this.
-
----
+Structured JSON logs (pino) with a request id on every line, returned as `X-Request-Id`. They record every request, each LLM call, created, updated and deleted tasks, refusals with their reason, and suspected attacks. The API key is never logged. Details: [docs/engineering.md](docs/engineering.md#logging).
 
 ## API
 
@@ -405,62 +358,17 @@ Base URL: `http://localhost:3000/api` (through nginx; with `npm run dev`, the ba
 
 ## Frontend
 
-A **single-page application** (React Router): the browser loads the app once, and moving between the Task List and Create pages swaps React components without a page reload. Opening or refreshing `/create` directly also works, because nginx sends `index.html` for every non-API path and React Router shows the right page.
+A single-page app with two pages, plus inline editing:
 
-![Board view in dark mode: To-do, In Progress and Done columns](docs/screenshots/board-dark.png)
+- **Task list (`/`)**: summary cards that double as filters, search, a list view with nested subtasks and a board view with drag and drop. Status and assignee save straight away; the assignee menu only lists developers with every required skill, and Done is disabled until every subtask is Done.
+- **Create task (`/create`)**: one card per task with **Add subtask** on each, so subtasks nest to any depth. Skills left empty are picked by the AI.
+- **Editor**: fix a title or skills, add subtasks, or delete a task, all saved in one request.
 
-**Task list (`/`)**
-
-- **Summary cards** count tasks by status and unassigned, subtasks included. Clicking one filters the list: All tasks, To-do, In progress and Done pick the status; Unassigned is an on/off filter that combines with them.
-- **Search and filters** (status, skill, assignee or unassigned) work in both views. Filtering happens in the browser. A matching subtask keeps its parent rows visible but faded, so the tree still makes sense.
-- **List view** (default): a table with subtasks indented under their parent and collapsible. Tasks with subtasks show a progress bar. Skills are coloured tags, with an **AI** badge when the LLM picked them.
-- **Board view**: To-do, In Progress and Done columns, with every task and subtask as a card. Drag a card, or use its menu (works by keyboard). A card moves at once; if the backend refuses, it snaps back and the reason is shown.
-- **Status and assignee** are dropdowns that save straight away. The assignee list only shows developers with every required skill, and "Done" is disabled until every subtask is Done.
-- **Editing**: the pencil next to a title opens an inline editor for the title and skills (for example to fix a wrong AI pick). Clearing every skill hands the choice back to the AI. The editor can also add subtasks, except under a Done task; the edit and the new subtasks are saved together in one request. The editor stays open with what was typed when switching to the board and back, and **Delete task** asks once more, naming how many subtasks go with it.
-- **Needs skills**: a task whose skills the AI couldn't identify gets an orange **Needs skills** tag, and its assignee menu stays disabled until skills are picked. After creating such tasks, the list says so straight away, and so does the editor when a save leaves a task without skills.
-- **Long and deep content**: long titles wrap inside their column, and indentation stops after 6 levels (deeper subtasks show their level, such as `L8`).
-- **Errors** appear where the user is looking: inside the editor for an edit, and in a message box at the bottom of the window for a status or assignee change. After a refused change the list reloads, so a task changed or deleted elsewhere is shown as it really is.
-
-**Create task (`/create`)**
-
-![Create page: a task with two subtasks and a summary panel](docs/screenshots/create-task.png)
-
-- One card per task, with **Add subtask** on every card, so subtasks nest to any depth (joined by connector lines).
-- Skills are toggle chips. When none is picked, the card says the AI will choose them, and the summary notes that AI can make mistakes.
-- The summary panel counts tasks, subtasks and how many will use AI; the Save button says how many tasks will be created.
-
-**Dark mode**: the moon/sun button in the top bar. It follows the system setting until changed, remembers the choice, and is applied before the page draws, so there is no white flash.
-
-Key components:
-
-- `TaskRow` renders one task row and then renders itself for each subtask (recursion), with deeper indentation. It keeps its own expanded/collapsed state.
-- `TaskFormNode` renders the form for one task and then renders itself for each subtask. The whole draft tree lives in `CreateTaskPage`'s state. A child sends its updated version up through `onChange`, and the parent replaces that child in its `subtasks` list (immutable updates, so React re-renders correctly).
-- `TaskEditor` is the inline edit form, and `SkillPicker` the skill chips shared by the create and edit forms.
-- `SkillTags`, `Avatar` and `Icon` are small presentational components; `taskRules.ts` holds pure helpers (qualified developers, subtask progress, counts) that are easy to test.
-- `api.ts` wraps `fetch` and turns API errors into thrown `Error`s with the server's message.
-- Styling is one CSS file with design tokens (CSS variables) at the top; no CSS framework. Fonts (Inter, Space Grotesk) are bundled with `@fontsource`, so the app works offline. The colours follow the HTX palette from htx.gov.sg (purple `#5c068c`, lavender `#ba92d0`, pale lilac `#f9effe`, and logo cyan `#00ccff`), while status, AI and error colours are kept separate so they stay easy to tell apart. Animations are turned off when the system asks for reduced motion.
-- Accessibility: real `<select>`, `<button>` and checkbox inputs (skill chips are styled checkboxes), labels on every control, visible focus outlines, and `aria-expanded` on the collapse buttons.
+Screenshots and the full feature list: [docs/frontend.md](docs/frontend.md).
 
 ## Coding practices
 
-Each item below can be seen in the code.
-
-- **Type safety end to end:** TypeScript in `strict` mode on both sides. Request bodies are validated at runtime with zod, so the API never trusts the client.
-- **Separation of concerns:** `server.ts` reads config and starts the server; `app.ts` only builds the app; routes, database, LLM client, logging and error handling each have their own module. The frontend keeps all HTTP calls in `api.ts` and business helpers in `taskRules.ts`.
-- **Dependency injection for testability:** the database pool and the LLM classifier are passed into `createApp()`, so tests use a test database and a fake LLM.
-- **Business rules enforced on the server:** the UI also hides invalid choices, but the backend is the source of truth.
-- **Database integrity:** foreign keys, a `CHECK` constraint on status, unique names, a transaction around creating a task tree (all or nothing), and an index on `parent_id`.
-- **Security basics:** parameterised SQL (`$1`) everywhere against SQL injection, React's escaping against XSS, a per-client rate limit, input length and size limits, secrets only from environment variables (`.env` is git-ignored, `.env.example` documents them), and the backend container runs as a non-root user.
-- **Consistent errors:** one error handler returns `{ "error": "..." }` with meaningful status codes (400, 404, 422, 429, 503, 500) and never leaks internal details.
-- **Observability:** structured logs with request ids (see Logging).
-- **Concurrency safety:** business rules are checked inside the transaction after row locks, so simultaneous requests can't break them (tested).
-- **Resilience:** LLM timeout and fallback, database health checks in Docker Compose, the frontend waits for a healthy backend, and graceful shutdown on `SIGTERM`.
-- **Automated tests:** 80 backend and 56 frontend tests (integration, unit and component).
-- **Code quality tooling:** oxlint for linting, Prettier for formatting (`.editorconfig` too), and `tsc` for type checks, with `npm run lint`, `format:check` and `typecheck` scripts.
-- **Continuous integration:** `.github/workflows/ci.yml` runs lint, format check, type check and tests (with a PostgreSQL service) on every push and pull request.
-- **Small, reproducible containers:** multi-stage Docker builds, `npm ci` from lock files, dependency install cached before the code is copied.
-- **Git history:** small commits, each with one purpose.
-- **Documentation:** this README, a [system design diagram](docs/system-design.svg), and comments that explain _why_ in the code.
+Strict TypeScript and runtime validation (zod) on both sides; rules enforced on the server under row locks; dependency injection so tests use a real database and a fake LLM; parameterised SQL; consistent JSON errors; structured logs; health checks and graceful shutdown; lint, format and type checks plus tests in CI; small multi-stage containers running as non-root. Each point, with where to see it in the code: [docs/engineering.md](docs/engineering.md).
 
 ## Libraries and why
 
@@ -527,7 +435,7 @@ frontend/
     *.test.ts(x)           component and unit tests
   nginx.conf               static files, SPA fallback, /api proxy, caching
   Dockerfile               builds with Vite, serves with nginx
-docs/                      system design diagram and screenshots
+docs/                      deeper docs (testing, guardrails, frontend, engineering), diagram, screenshots
 docker-compose.yml         db, backend and frontend, with health checks
 .env.example               settings to copy into .env
 .github/workflows/ci.yml   lint, format, type check and tests on every push
