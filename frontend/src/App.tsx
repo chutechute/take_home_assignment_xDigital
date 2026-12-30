@@ -5,7 +5,7 @@ import CreateTaskPage from "./pages/CreateTaskPage";
 import TaskListPage from "./pages/TaskListPage";
 import { applyTheme, initialTheme } from "./theme";
 
-/** The app's own logo: a puzzle piece with a tick, for a task that fits a developer's skills. */
+/** The app's own logo: two stacked task cards, the front one ticked. */
 function BrandMark() {
   return (
     <svg className="brand-mark" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
@@ -16,17 +16,16 @@ function BrandMark() {
         </linearGradient>
       </defs>
       <rect width="32" height="32" rx="9" fill="url(#brand-tile)" />
-      <g transform="translate(-1.5 0)">
-        <path d="M7 10h5.5a3.5 3.5 0 0 1 7 0H25v5.5a3.5 3.5 0 0 1 0 7V26H7z" fill="#ffffff" />
-        <path
-          d="M11.5 18.5l3 3 5.5-6"
-          fill="none"
-          stroke="#5c068c"
-          strokeWidth="2.6"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </g>
+      <rect x="10" y="6.5" width="15" height="13" rx="3" fill="#ffffff" fillOpacity="0.55" />
+      <rect x="7" y="11" width="16" height="14.5" rx="3" fill="#ffffff" />
+      <path
+        d="M11 18.3l2.6 2.6 5-5.4"
+        fill="none"
+        stroke="#5c068c"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
