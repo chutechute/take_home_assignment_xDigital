@@ -42,7 +42,7 @@ export default function App() {
         <span className="brand">
           <BrandMark />
           <span className="brand-name">
-            Task<strong>Fit</strong>
+            Task<strong>board</strong>
           </span>
         </span>
         <nav className="tabs">
