@@ -579,6 +579,42 @@ describe("Adding subtasks from the editor", () => {
     expect(within(editor).getByLabelText("Title")).toHaveValue("this is junk!");
   });
 
+  it("deletes a task and its subtasks after a second confirmation", async () => {
+    const user = userEvent.setup();
+    let deleted = false;
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "DELETE") {
+        deleted = true;
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (url === "/api/tasks") return json(deleted ? [] : tasks);
+      return json(url === "/api/developers" ? developers : skills);
+    });
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Edit Profile page" }));
+    const editor = screen.getByRole("form", { name: "Edit Profile page" });
+    await user.click(within(editor).getByRole("button", { name: "Delete task" }));
+    // Nothing is deleted until the second click, which says what will go.
+    expect(fetchMock.mock.calls.some(([, o]) => o?.method === "DELETE")).toBe(false);
+    const confirm = within(editor).getByRole("group", { name: "Confirm delete" });
+    expect(confirm).toHaveTextContent("Delete this task and its subtask? This can't be undone.");
+    await user.click(within(confirm).getByRole("button", { name: "Delete" }));
+    const call = fetchMock.mock.calls.find(([, o]) => o?.method === "DELETE")!;
+    expect(call[0]).toBe("/api/tasks/1");
+    expect(await screen.findByText("No tasks yet.")).toBeInTheDocument();
+  });
+
+  it("keeps the task when the delete is called off", async () => {
+    const user = userEvent.setup();
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Edit Profile page" }));
+    const editor = screen.getByRole("form", { name: "Edit Profile page" });
+    await user.click(within(editor).getByRole("button", { name: "Delete task" }));
+    await user.click(within(editor).getByRole("button", { name: "Keep it" }));
+    expect(within(editor).getByRole("button", { name: "Delete task" })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, o]) => o?.method === "DELETE")).toBe(false);
+  });
+
   it("asks for a title before saving a new subtask", async () => {
     const user = userEvent.setup();
     renderAt("/");

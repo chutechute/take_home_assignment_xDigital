@@ -402,6 +402,43 @@ describe("adding subtasks to an existing task", () => {
   });
 });
 
+describe("deleting tasks", () => {
+  it("deletes a task with all its subtasks and their skills", async () => {
+    const task = await createTask({
+      title: "Profile",
+      skillIds: [FRONTEND],
+      subtasks: [
+        { title: "Form", skillIds: [FRONTEND], subtasks: [{ title: "Upload", skillIds: [BACKEND] }] },
+      ],
+    });
+    const other = await createTask({ title: "Other", skillIds: [BACKEND] });
+    const res = await request(app).delete(`/api/tasks/${task.id}`);
+    expect(res.status).toBe(204);
+    const list = await request(app).get("/api/tasks");
+    expect(list.body.map((t: { id: number }) => t.id)).toEqual([other.id]);
+    const { rows } = await db.query("SELECT count(*)::int AS n FROM task_skills");
+    expect(rows[0].n).toBe(1); // only Other's skill is left
+  });
+
+  it("deletes a subtask and keeps its parent", async () => {
+    const task = await createTask({
+      title: "Parent",
+      skillIds: [FRONTEND],
+      subtasks: [{ title: "Child", skillIds: [FRONTEND] }],
+    });
+    expect((await request(app).delete(`/api/tasks/${task.subtasks[0].id}`)).status).toBe(204);
+    const after = (await request(app).get(`/api/tasks/${task.id}`)).body;
+    expect(after).toMatchObject({ title: "Parent", subtasks: [] });
+    // With its only unfinished subtask gone, the parent can now be Done.
+    expect((await request(app).patch(`/api/tasks/${task.id}`).send({ status: "Done" })).status).toBe(200);
+  });
+
+  it("returns 404 for a missing task and 400 for an invalid id", async () => {
+    expect((await request(app).delete("/api/tasks/999")).status).toBe(404);
+    expect((await request(app).delete("/api/tasks/abc")).status).toBe(400);
+  });
+});
+
 describe("requests at the same moment", () => {
   it("never leaves a Done parent with an unfinished subtask", async () => {
     // Marking the parent Done and reopening its only subtask race each other, many times.

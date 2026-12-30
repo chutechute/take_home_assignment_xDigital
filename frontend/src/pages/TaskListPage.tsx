@@ -65,6 +65,9 @@ export default function TaskListPage() {
   // The editor shows a refusal inside its own form, next to what the user typed.
   const editTask = (taskId: number, changes: TaskChanges) => save(() => api.updateTask(taskId, changes));
 
+  /** Deletes a task and its subtasks; resolves to the refusal message, or null. */
+  const deleteTask = (taskId: number) => save(() => api.deleteTask(taskId));
+
   /** Adds new subtasks (with their own subtasks, if any) under an existing task, in one request. */
   const addSubtasks = (parentId: number, subtasks: NewTask[]) =>
     save(() => api.createSubtasks(parentId, subtasks));
@@ -236,6 +239,7 @@ export default function TaskListPage() {
                   skills={skills}
                   onUpdate={update}
                   onEdit={editTask}
+                  onDelete={deleteTask}
                   onAddSubtasks={addSubtasks}
                   matched={filtering ? visible.matched : undefined}
                   fullTasks={fullTasks}

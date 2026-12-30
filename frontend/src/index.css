@@ -626,6 +626,40 @@ input {
   gap: 8px;
   margin-top: 12px;
 }
+.button-delete {
+  margin-right: auto;
+  color: #b42318;
+}
+.delete-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fef3f2;
+  border: 1px solid #fecdca;
+  color: #7a271a;
+  font-size: 14px;
+}
+.delete-confirm span {
+  flex: 1;
+  min-width: 200px;
+}
+.button-danger {
+  background: #b42318;
+  color: #fff;
+  font-weight: 600;
+}
+:root[data-theme="dark"] .button-delete {
+  color: #fda29b;
+}
+:root[data-theme="dark"] .delete-confirm {
+  background: rgba(180, 35, 24, 0.15);
+  border-color: rgba(253, 162, 155, 0.35);
+  color: #fecdca;
+}
 .disclaimer {
   display: flex;
   gap: 6px;

@@ -21,6 +21,8 @@ export const api = {
   /** Adds new subtasks under an existing task, all in one request. */
   createSubtasks: (parentId: number, subtasks: NewTask[]) =>
     request<Task>(`/tasks/${parentId}/subtasks`, { method: "POST", body: JSON.stringify({ subtasks }) }),
+  /** Deletes a task and all its subtasks. */
+  deleteTask: (id: number) => request<null>(`/tasks/${id}`, { method: "DELETE" }),
   updateTask: (id: number, changes: TaskChanges) =>
     request<Task>(`/tasks/${id}`, { method: "PATCH", body: JSON.stringify(changes) }),
 };

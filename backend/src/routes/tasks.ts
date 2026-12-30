@@ -487,6 +487,25 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
     res.json(await getTaskTree(db, id));
   });
 
+  // Delete a task. Its subtasks, at every depth, are deleted with it (ON DELETE CASCADE),
+  // and so are its required skills. This can't break the Done rule: removing a task never
+  // leaves an unfinished subtask under a Done parent.
+  router.delete("/:id", async (req, res) => {
+    const id = parseId(req.params.id);
+    const { rows } = await db.query(
+      `WITH RECURSIVE subtree AS (
+         SELECT id FROM tasks WHERE id = $1
+         UNION ALL
+         SELECT t.id FROM tasks t JOIN subtree s ON t.parent_id = s.id
+       )
+       DELETE FROM tasks WHERE id = $1 RETURNING (SELECT count(*) - 1 FROM subtree) AS subtasks`,
+      [id],
+    );
+    if (rows.length === 0) throw new HttpError(404, "Task not found.");
+    req.log.info({ taskId: id, subtasksDeleted: Number(rows[0].subtasks) }, "Task deleted");
+    res.status(204).end();
+  });
+
   return router;
 }
 

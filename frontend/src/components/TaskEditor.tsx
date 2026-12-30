@@ -11,6 +11,7 @@ interface Props {
   // Both resolve to the backend's message when it refuses, or null when it saved.
   onSave: (changes: TaskChanges) => Promise<string | null>;
   onAddSubtasks: (subtasks: NewTask[]) => Promise<string | null>;
+  onDelete: () => Promise<string | null>;
   onCancel: () => void;
 }
 
@@ -18,12 +19,25 @@ interface Props {
  * Inline form to fix a task's title or required skills (for example, a wrong AI pick),
  * and to add new subtasks under it.
  */
-export default function TaskEditor({ task, skills, onSave, onAddSubtasks, onCancel }: Props) {
+export default function TaskEditor({ task, skills, onSave, onAddSubtasks, onDelete, onCancel }: Props) {
   const [title, setTitle] = useState(task.title);
   const [skillIds, setSkillIds] = useState(task.skills.map((s) => s.id));
   const [newSubtasks, setNewSubtasks] = useState<DraftTask[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const subtaskCount = countSubtasks(task);
+
+  async function handleDelete() {
+    setSaving(true);
+    const refused = await onDelete();
+    setSaving(false);
+    if (refused) {
+      setError(refused);
+      setConfirmingDelete(false);
+    }
+    // On success the task (and this editor) disappear from the list.
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -126,14 +140,43 @@ export default function TaskEditor({ task, skills, onSave, onAddSubtasks, onCanc
           {error}
         </p>
       )}
-      <div className="editor-actions">
-        <button type="button" className="button button-ghost" onClick={onCancel}>
-          Cancel
-        </button>
-        <button type="submit" className="button button-primary" disabled={saving || invalid}>
-          {saving ? "Saving…" : "Save changes"}
-        </button>
-      </div>
+      {confirmingDelete ? (
+        // A second step, so a task (and its subtasks) can't be deleted by one stray click.
+        <div className="delete-confirm" role="group" aria-label="Confirm delete">
+          <span>
+            Delete this task
+            {subtaskCount > 0 && ` and its ${subtaskCount === 1 ? "subtask" : `${subtaskCount} subtasks`}`}?
+            This can't be undone.
+          </span>
+          <button type="button" className="button button-ghost" onClick={() => setConfirmingDelete(false)}>
+            Keep it
+          </button>
+          <button type="button" className="button button-danger" disabled={saving} onClick={handleDelete}>
+            <Icon name="trash" size={14} /> Delete
+          </button>
+        </div>
+      ) : (
+        <div className="editor-actions">
+          <button
+            type="button"
+            className="button button-ghost button-delete"
+            onClick={() => setConfirmingDelete(true)}
+          >
+            <Icon name="trash" size={14} /> Delete task
+          </button>
+          <button type="button" className="button button-ghost" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="submit" className="button button-primary" disabled={saving || invalid}>
+            {saving ? "Saving…" : "Save changes"}
+          </button>
+        </div>
+      )}
     </form>
   );
+}
+
+/** How many subtasks, at every depth, a task has. */
+function countSubtasks(task: Task): number {
+  return task.subtasks.reduce((sum, sub) => sum + 1 + countSubtasks(sub), 0);
 }
