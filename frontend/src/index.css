@@ -490,6 +490,25 @@ input {
   background: #fff0e6;
   color: #a63e00;
 }
+.tag-missing {
+  background: #fff4e5;
+  color: #8a4b00;
+  border: 1px solid #ffd8a8;
+}
+:root[data-theme="dark"] .tag-missing {
+  background: rgba(255, 170, 60, 0.14);
+  color: #ffc27a;
+  border-color: rgba(255, 170, 60, 0.35);
+}
+.depth-badge {
+  flex: none;
+  margin-top: 2px;
+  padding: 0 5px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
 .tag-ai {
   background: var(--ai-soft);
   color: var(--ai);

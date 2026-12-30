@@ -2,6 +2,9 @@ import type { Developer, Task } from "./types";
 
 /** Only developers who have every skill the task needs can be picked. */
 export function qualifiedDevelopers(task: Task, developers: Developer[]): Developer[] {
+  // No skills means they aren't known yet (for example the AI was unavailable), so nobody
+  // qualifies until they are picked. The backend refuses the assignment too.
+  if (task.skills.length === 0) return [];
   return developers.filter((dev) =>
     task.skills.every((needed) => dev.skills.some((has) => has.id === needed.id)),
   );

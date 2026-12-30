@@ -38,4 +38,6 @@ export interface TaskChanges {
   skillIds?: number[];
   status?: Status;
   developerId?: number | null;
+  /** New subtasks to add under the task, saved together with the other changes. */
+  subtasks?: NewTask[];
 }

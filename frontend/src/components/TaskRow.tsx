@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { qualifiedDevelopers, subtaskProgress } from "../taskRules";
-import type { Developer, NewTask, Skill, Status, Task, TaskChanges } from "../types";
+import type { Developer, Skill, Status, Task, TaskChanges } from "../types";
 import { STATUSES } from "../types";
 import Avatar from "./Avatar";
 import Icon from "./Icon";
@@ -15,13 +15,17 @@ interface Props {
   onUpdate: (taskId: number, changes: TaskChanges) => Promise<boolean>;
   /** Saves an edit from the editor; resolves to the backend's refusal message, or null. */
   onEdit: (taskId: number, changes: TaskChanges) => Promise<string | null>;
-  onAddSubtasks: (parentId: number, subtasks: NewTask[]) => Promise<string | null>;
   onDelete: (taskId: number) => Promise<string | null>;
   /** While filtering: the ids that match. Other rows are only shown as context, faded. */
   matched?: Set<number>;
   /** The unfiltered tasks by id, so progress and the Done rule count every subtask, even hidden ones. */
   fullTasks?: Map<number, Task>;
 }
+
+// Indentation stops growing after this depth, so very deep subtasks stay readable; deeper rows
+// show their level instead.
+const MAX_INDENT_DEPTH = 6;
+const indent = (depth: number) => Math.min(depth, MAX_INDENT_DEPTH) * 26;
 
 const STATUS_CLASS: Record<Status, string> = {
   "To-do": "status-todo",
@@ -37,7 +41,6 @@ export default function TaskRow({
   skills,
   onUpdate,
   onEdit,
-  onAddSubtasks,
   onDelete,
   matched,
   fullTasks,
@@ -55,7 +58,7 @@ export default function TaskRow({
         className={`task-row ${depth > 0 ? "is-subtask" : ""} ${matched && !matched.has(task.id) ? "is-context" : ""}`}
         role="row"
       >
-        <div className="cell-title" role="cell" style={{ paddingLeft: `${depth * 26}px` }}>
+        <div className="cell-title" role="cell" style={{ paddingLeft: `${indent(depth)}px` }}>
           {hasSubtasks ? (
             <button
               type="button"
@@ -68,6 +71,11 @@ export default function TaskRow({
             </button>
           ) : (
             <span className="expander-spacer">{depth > 0 ? "↳" : ""}</span>
+          )}
+          {depth > MAX_INDENT_DEPTH && (
+            <span className="depth-badge" title={`Subtask level ${depth}`}>
+              L{depth}
+            </span>
           )}
           <div className="title-block">
             <div className="task-title">
@@ -127,6 +135,9 @@ export default function TaskRow({
             className="plain-select"
             aria-label={`Assignee of ${task.title}`}
             value={task.developer?.id ?? ""}
+            // Assigning waits until the task's skills are known (the backend enforces this too).
+            disabled={task.skills.length === 0 && !task.developer}
+            title={task.skills.length === 0 ? "Pick the task's skills before assigning it" : undefined}
             onChange={(e) =>
               onUpdate(task.id, { developerId: e.target.value ? Number(e.target.value) : null })
             }
@@ -142,13 +153,12 @@ export default function TaskRow({
       </div>
 
       {editing && (
-        <div className="task-row-editor" role="row" style={{ paddingLeft: `${20 + depth * 26 + 26}px` }}>
+        <div className="task-row-editor" role="row" style={{ paddingLeft: `${20 + indent(depth) + 26}px` }}>
           <div role="cell">
             <TaskEditor
               task={task}
               skills={skills}
               onSave={(changes) => onEdit(task.id, changes)}
-              onAddSubtasks={(subtasks) => onAddSubtasks(task.id, subtasks)}
               onDelete={() => onDelete(task.id)}
               onCancel={() => setEditing(false)}
             />
@@ -166,7 +176,6 @@ export default function TaskRow({
             skills={skills}
             onUpdate={onUpdate}
             onEdit={onEdit}
-            onAddSubtasks={onAddSubtasks}
             onDelete={onDelete}
             matched={matched}
             fullTasks={fullTasks}

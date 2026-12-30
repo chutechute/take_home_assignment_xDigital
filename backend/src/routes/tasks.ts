@@ -24,12 +24,24 @@ export interface NewTaskInput {
   subtasks?: NewTaskInput[];
 }
 
+// Characters that show nothing on screen: whitespace, format and control characters, and
+// "blank" letters such as the Hangul filler and the empty Braille pattern.
+const INVISIBLE = /[\s\p{Cf}\p{Cc}\u115F\u1160\u2800\u3164\uFFA0]/gu;
+
+/** A title: trimmed, 1 to 500 characters, with at least one character that can be seen. */
+const titleSchema = z
+  .string()
+  .trim()
+  .min(1, "Please enter a title")
+  .max(500)
+  .refine((title) => title.replace(INVISIBLE, "") !== "", "Please enter a title with visible text");
+
 // .strict() refuses unknown fields, so a typo such as "skillids" is an error instead of
 // being ignored (which would quietly hand the skills to the AI).
 const newTaskSchema: z.ZodType<NewTaskInput> = z.lazy(() =>
   z
     .object({
-      title: z.string().trim().min(1, "Please enter a title").max(500),
+      title: titleSchema,
       skillIds: z.array(idSchema).optional(),
       subtasks: z.array(newTaskSchema).optional(),
     })
@@ -45,16 +57,40 @@ const newSubtasksSchema = z
 // developerId: null un-assigns the task. skillIds replaces the required skills.
 const updateTaskSchema = z
   .object({
-    title: z.string().trim().min(1, "Please enter a title").max(500).optional(),
+    title: titleSchema.optional(),
     // An empty list means "let AI choose the skills from the title", as when creating a task.
     skillIds: z.array(idSchema).optional(),
     status: z.enum(STATUSES).optional(),
     developerId: idSchema.nullable().optional(),
+    // New subtasks to add under this task, saved in the same transaction as the other changes,
+    // so an edit is saved completely or not at all.
+    subtasks: z.array(newTaskSchema).optional(),
   })
   .strict()
   .refine((body) => Object.values(body).some((value) => value !== undefined), {
-    message: "Please provide at least one change: title, skillIds, status or developerId",
+    message: "Please provide at least one change: title, skillIds, status, developerId or subtasks",
   });
+
+/**
+ * True when a request body (a task, a list of tasks, or an edit) will need the LLM: some task
+ * in it has no skills. Used by the rate limit, before validation, so it walks the raw body
+ * without recursion and gives up (answering true) on a body too big to be accepted anyway.
+ */
+export function needsLlm(body: unknown, { isEdit = false } = {}): boolean {
+  const b = body as { skillIds?: unknown; subtasks?: unknown } | null;
+  if (isEdit) {
+    if (Array.isArray(b?.skillIds) && b.skillIds.length === 0) return true;
+    return Array.isArray(b?.subtasks) && needsLlm(b.subtasks);
+  }
+  const stack: unknown[] = Array.isArray(body) ? [...body] : [body];
+  for (let seen = 0; stack.length > 0; seen++) {
+    if (seen > MAX_TASKS_PER_REQUEST) return true;
+    const task = stack.pop() as { skillIds?: unknown; subtasks?: unknown } | null;
+    if (!Array.isArray(task?.skillIds) || task.skillIds.length === 0) return true;
+    if (Array.isArray(task.subtasks)) stack.push(...task.subtasks);
+  }
+  return false;
+}
 
 /**
  * Counts the tasks in a raw request body without recursion, stopping as soon as there are
@@ -315,19 +351,22 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
    * Validates new tasks, picks missing skills with the LLM, then inserts them in one
    * transaction, under parentId if given. Returns the new tasks' ids.
    */
-  async function createTasks(inputs: NewTaskInput[], parentId: number | null, log: Logger) {
+  /**
+   * Checks new tasks (titles and skill ids) and asks the LLM for missing skills. Runs before
+   * any transaction, so a slow LLM doesn't hold a DB connection or a lock.
+   */
+  async function prepareNewTasks(inputs: NewTaskInput[], log: Logger): Promise<PreparedTask[]> {
     checkHiddenCharacters(inputs.flatMap(allTitles), log);
-
     const { rows: skills } = await db.query("SELECT id, name FROM skills ORDER BY id");
     const unknown = inputs.flatMap(collectSkillIds).filter((id) => !skills.some((s) => s.id === id));
     if (unknown.length > 0) throw new HttpError(400, `Unknown skill ID(s): ${unknown.join(", ")}.`);
+    return fillMissingSkills(inputs, skills, classify, log, "save-without-skills");
+  }
 
+  async function createTasks(inputs: NewTaskInput[], parentId: number | null, log: Logger) {
     // Checked here too, so the user gets the answer before waiting for the LLM.
     if (parentId !== null) await checkCanAddSubtasks(db, parentId);
-
-    // Call the LLM before opening the transaction, so a slow LLM doesn't hold a DB connection
-    // or a lock.
-    const prepared = await fillMissingSkills(inputs, skills, classify, log, "save-without-skills");
+    const prepared = await prepareNewTasks(inputs, log);
 
     const ids = await inTransaction(db, async (client) => {
       // Checked again under the parent's lock: the parent may have been closed meanwhile.
@@ -377,13 +416,19 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
   // Edit a task: title, required skills, status and/or assignee, enforcing the business rules.
   router.patch("/:id", async (req, res) => {
     const id = parseId(req.params.id);
-    const { title, status, developerId, ...body } = updateTaskSchema.parse(req.body);
+    checkTaskCount(req.body?.subtasks ?? []);
+    const { title, status, developerId, subtasks, ...body } = updateTaskSchema.parse(req.body);
     let skillIds = body.skillIds;
     if (title !== undefined) checkHiddenCharacters([title], req.log);
 
     // A first read, outside the transaction: enough to fail fast and to give the LLM a title.
-    const { rows } = await db.query("SELECT title FROM tasks WHERE id = $1", [id]);
+    const { rows } = await db.query(
+      `SELECT title, status, (SELECT count(*)::int FROM task_skills WHERE task_id = $1) AS "skillCount"
+       FROM tasks WHERE id = $1`,
+      [id],
+    );
     if (rows.length === 0) throw new HttpError(404, "Task not found.");
+    if (subtasks && (status ?? rows[0].status) === "Done") throw new HttpError(422, SUBTASK_OF_DONE_MESSAGE);
 
     if (skillIds) {
       const { rows: known } = await db.query("SELECT id FROM skills WHERE id = ANY($1)", [skillIds]);
@@ -392,9 +437,10 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
     }
 
     // No skills picked: the LLM identifies them from the (new) title, with the same guardrails
-    // as creating a task. A flagged title is refused with 422; if the LLM can't be used, the
-    // edit is refused with 503. Either way nothing is changed. Done before the transaction, so
-    // no lock is held while waiting for the LLM.
+    // as creating a task. A flagged title is refused with 422. If the LLM can't be used, an edit
+    // that would replace existing skills is refused with 503, so no skills are lost; a task that
+    // has no skills yet is saved without them, so a typo fix never depends on the AI. Done
+    // before the transaction, so no lock is held while waiting for the LLM.
     let skillsByAi = false;
     if (skillIds && skillIds.length === 0) {
       const { rows: allSkills } = await db.query("SELECT id, name FROM skills ORDER BY id");
@@ -403,11 +449,12 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
         allSkills,
         classify,
         req.log,
-        "refuse",
+        rows[0].skillCount > 0 ? "refuse" : "save-without-skills",
       );
       skillIds = picked.skillIds;
       skillsByAi = picked.skillsByAi;
     }
+    const newSubtasks = subtasks ? await prepareNewTasks(subtasks, req.log) : [];
 
     await inTransaction(db, async (client) => {
       // Lock the parent (if any), then the task itself, and read the current state under the
@@ -433,6 +480,11 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
       if (assignee !== null && (developerId != null || skillIds)) {
         const requiredSkills = skillIds ?? (await getTaskSkillIds(client, id));
         await checkDeveloperHasSkills(client, assignee, requiredSkills);
+      }
+
+      // Checked again under the lock: the task may have been closed meanwhile.
+      if (newSubtasks.length > 0 && (status ?? current.status) === "Done") {
+        throw new HttpError(422, SUBTASK_OF_DONE_MESSAGE);
       }
 
       if (status === "Done" && current.status !== "Done") {
@@ -478,10 +530,18 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
         }
         await client.query("UPDATE tasks SET skills_by_ai = $2 WHERE id = $1", [id, skillsByAi]);
       }
+      for (const sub of newSubtasks) await insertTask(client, sub, id);
     });
 
     req.log.info(
-      { taskId: id, titleChanged: title !== undefined, skillIds, status, developerId },
+      {
+        taskId: id,
+        titleChanged: title !== undefined,
+        skillIds,
+        status,
+        developerId,
+        subtasksAdded: subtasks ? subtasks.reduce((n, t) => n + countTasks(t), 0) : undefined,
+      },
       "Task updated",
     );
     res.json(await getTaskTree(db, id));
@@ -534,6 +594,14 @@ async function getTaskSkillIds(db: Queryable, taskId: number): Promise<number[]>
 async function checkDeveloperHasSkills(db: Queryable, developerId: number, skillIds: number[]) {
   const dev = await db.query("SELECT name FROM developers WHERE id = $1", [developerId]);
   if (dev.rows.length === 0) throw new HttpError(400, `Developer ${developerId} was not found.`);
+  // No skills means they couldn't be identified (for example the AI was unavailable), not that
+  // anyone qualifies. Assigning waits until the skills are known.
+  if (skillIds.length === 0) {
+    throw new HttpError(
+      422,
+      "This task has no required skills yet, so it cannot be assigned. Please select its skills first.",
+    );
+  }
 
   const { rows: missing } = await db.query(
     `SELECT name FROM skills

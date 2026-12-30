@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { NewTask, Skill, Task, TaskChanges } from "../types";
+import type { Skill, Task, TaskChanges } from "../types";
 import { hasEmptyTitle, newDraft, toNewTask, type DraftTask } from "./draftTask";
 import Icon, { Sparkle } from "./Icon";
 import SkillPicker from "./SkillPicker";
@@ -10,7 +10,6 @@ interface Props {
   skills: Skill[];
   // Both resolve to the backend's message when it refuses, or null when it saved.
   onSave: (changes: TaskChanges) => Promise<string | null>;
-  onAddSubtasks: (subtasks: NewTask[]) => Promise<string | null>;
   onDelete: () => Promise<string | null>;
   onCancel: () => void;
 }
@@ -19,7 +18,7 @@ interface Props {
  * Inline form to fix a task's title or required skills (for example, a wrong AI pick),
  * and to add new subtasks under it.
  */
-export default function TaskEditor({ task, skills, onSave, onAddSubtasks, onDelete, onCancel }: Props) {
+export default function TaskEditor({ task, skills, onSave, onDelete, onCancel }: Props) {
   const [title, setTitle] = useState(task.title);
   const [skillIds, setSkillIds] = useState(task.skills.map((s) => s.id));
   const [newSubtasks, setNewSubtasks] = useState<DraftTask[]>([]);
@@ -55,26 +54,16 @@ export default function TaskEditor({ task, skills, onSave, onAddSubtasks, onDele
     }
     if (Object.keys(changes).length === 0 && newSubtasks.length === 0) return onCancel();
 
+    if (newSubtasks.length > 0) changes.subtasks = newSubtasks.map(toNewTask);
+
     setError("");
     setSaving(true);
-    // A refusal (for example a title the AI flags) is shown here in the form, next to what
-    // the user typed, not at the top of the page where they may not see it.
-    const refused = Object.keys(changes).length > 0 ? await onSave(changes) : null;
-    if (refused) {
-      setError(refused);
-      return setSaving(false);
-    }
-    // All new subtasks are saved in one request: either all of them are added, or none are
-    // and the form keeps them (with the reason shown above the list) to fix and save again.
-    if (newSubtasks.length > 0) {
-      const refusedSubtasks = await onAddSubtasks(newSubtasks.map(toNewTask));
-      if (refusedSubtasks) {
-        setError(refusedSubtasks);
-        return setSaving(false);
-      }
-      setNewSubtasks([]);
-    }
+    // The edit and the new subtasks go in ONE request, saved in one transaction: all of it, or
+    // none of it. A refusal (for example a title the AI flags) is shown here in the form, next
+    // to what the user typed, and the form keeps everything to fix and save again.
+    const refused = await onSave(changes);
     setSaving(false);
+    if (refused) return setError(refused);
     onCancel();
   }
 

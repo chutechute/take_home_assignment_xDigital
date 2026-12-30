@@ -514,8 +514,12 @@ describe("Filtering keeps the subtask rules", () => {
 });
 
 describe("Adding subtasks from the editor", () => {
-  it("adds a new subtask under an existing task", async () => {
+  it("saves a title change and new subtasks together, in one request", async () => {
     const user = userEvent.setup();
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "PATCH") return json(tasks[0]);
+      return json(url === "/api/tasks" ? tasks : url === "/api/developers" ? developers : skills);
+    });
     renderAt("/");
     await user.click(await screen.findByRole("button", { name: "Edit Profile page" }));
     const editor = screen.getByRole("form", { name: "Edit Profile page" });
@@ -524,19 +528,22 @@ describe("Adding subtasks from the editor", () => {
     // The last "Add subtask" button is the editor's own; the others belong to new subtasks.
     await user.click(within(editor).getAllByRole("button", { name: "Add subtask" }).at(-1)!);
     await user.type(within(editor).getByLabelText("Title of task +2"), "Filters");
+    const title = editor.querySelector<HTMLTextAreaElement>("#edit-title-1")!;
+    await user.clear(title);
+    await user.type(title, "Profile page v2");
     await user.click(within(editor).getByRole("button", { name: "Save changes" }));
 
-    // Both new subtasks go in one request.
-    const posts = fetchMock.mock.calls.filter(([, options]) => options?.method === "POST");
-    expect(posts).toHaveLength(1);
-    expect(posts[0][0]).toBe("/api/tasks/1/subtasks");
-    expect(JSON.parse(posts[0][1].body)).toEqual({
+    // The edit and both new subtasks go in one request, so they're saved together or not at all.
+    const writes = fetchMock.mock.calls.filter(([, options]) => options?.method && options.method !== "GET");
+    expect(writes).toHaveLength(1);
+    expect(writes[0][0]).toBe("/api/tasks/1");
+    expect(JSON.parse(writes[0][1].body)).toEqual({
+      title: "Profile page v2",
       subtasks: [
         { title: "Crop tool", skillIds: [], subtasks: [] },
         { title: "Filters", skillIds: [], subtasks: [] },
       ],
     });
-    expect(fetchMock.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
     expect(screen.queryByRole("form", { name: "Edit Profile page" })).not.toBeInTheDocument();
   });
 
@@ -639,5 +646,71 @@ describe("Adding subtasks from the editor", () => {
     const editor = screen.getByRole("form", { name: "Edit Profile page" });
     expect(within(editor).queryByRole("button", { name: "Add subtask" })).not.toBeInTheDocument();
     expect(within(editor).getByText("Reopen this task to add subtasks.")).toBeInTheDocument();
+  });
+});
+
+describe("Tester's findings", () => {
+  const noSkills: Task = { ...tasks[0], id: 9, title: "Mystery task", skills: [], subtasks: [] };
+
+  it("marks a task whose skills are unknown and doesn't let it be assigned yet", async () => {
+    fetchMock.mockImplementation((url: string) =>
+      json(url === "/api/tasks" ? [noSkills] : url === "/api/developers" ? developers : skills),
+    );
+    renderAt("/");
+    expect(await screen.findByText("Needs skills")).toBeInTheDocument();
+    expect(screen.getByLabelText("Assignee of Mystery task")).toBeDisabled();
+  });
+
+  it("says so after creating a task the AI couldn't pick skills for", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "POST") return json(noSkills, 201);
+      return json(url === "/api/tasks" ? [noSkills] : url === "/api/developers" ? developers : skills);
+    });
+    renderAt("/create");
+    await user.type(await screen.findByLabelText("Title of task 1"), "Mystery task");
+    await user.click(screen.getByRole("button", { name: /^Save/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The skills of 1 task could not be identified automatically.",
+    );
+  });
+
+  it("reloads the list after a refused change, so a task deleted elsewhere disappears", async () => {
+    const user = userEvent.setup();
+    let loads = 0;
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "PATCH") return json({ error: "Task not found." }, 404);
+      if (url === "/api/tasks") return json(++loads === 1 ? tasks : []);
+      return json(url === "/api/developers" ? developers : skills);
+    });
+    renderAt("/");
+    await user.selectOptions(await screen.findByLabelText("Status of Profile page"), "In Progress");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Task not found.");
+    expect(screen.queryByText("Profile page")).not.toBeInTheDocument();
+  });
+
+  it("keeps an open editor and what was typed when switching to the board and back", async () => {
+    const user = userEvent.setup();
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Edit Profile page" }));
+    const title = within(screen.getByRole("form", { name: "Edit Profile page" })).getByLabelText("Title");
+    await user.type(title, " draft");
+    await user.click(screen.getByRole("button", { name: /Board/ }));
+    await user.click(screen.getByRole("button", { name: /List/ }));
+    expect(screen.getByLabelText("Title")).toHaveValue("Profile page draft");
+  });
+
+  it("stops indenting very deep subtasks and shows their level instead", async () => {
+    let deep: Task = { ...tasks[0], id: 100, title: "Level 8", subtasks: [] };
+    for (let level = 7; level >= 0; level--) {
+      deep = { ...tasks[0], id: 90 + level, title: `Level ${level}`, subtasks: [deep] };
+    }
+    fetchMock.mockImplementation((url: string) =>
+      json(url === "/api/tasks" ? [deep] : url === "/api/developers" ? developers : skills),
+    );
+    renderAt("/");
+    expect(await screen.findByText("L8")).toBeInTheDocument();
+    const cell = (name: string) => screen.getByText(name).closest(".cell-title") as HTMLElement;
+    expect(cell("Level 8").style.paddingLeft).toBe(cell("Level 6").style.paddingLeft);
   });
 });

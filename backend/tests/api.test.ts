@@ -189,10 +189,7 @@ describe("creating tasks", () => {
 
   it("rate-limits task creation per client", async () => {
     const limited = createApp(db, fakeClassifier, { createLimitPerMinute: 2 });
-    const post = () =>
-      request(limited)
-        .post("/api/tasks")
-        .send({ title: "t", skillIds: [BACKEND] });
+    const post = () => request(limited).post("/api/tasks").send({ title: "Profile page" });
     expect((await post()).status).toBe(201);
     expect((await post()).status).toBe(201);
     const third = await post();
@@ -200,8 +197,28 @@ describe("creating tasks", () => {
     expect(third.body.error).toBe(
       "Too many tasks have been created or edited in a short time. Please wait a minute and try again.",
     );
-    // Reading is not limited.
+    // Reading is not limited, and neither are tasks whose skills were all picked by hand,
+    // because they never call the LLM.
     expect((await request(limited).get("/api/tasks")).status).toBe(200);
+    const handPicked = await request(limited)
+      .post("/api/tasks")
+      .send({ title: "t", skillIds: [BACKEND], subtasks: [{ title: "s", skillIds: [FRONTEND] }] });
+    expect(handPicked.status).toBe(201);
+    // One subtask without skills is enough to count.
+    const mixed = await request(limited)
+      .post("/api/tasks")
+      .send({ title: "t", skillIds: [BACKEND], subtasks: [{ title: "s" }] });
+    expect(mixed.status).toBe(429);
+  });
+
+  it("refuses titles that show nothing on screen", async () => {
+    for (const title of ["\u200D", "\u3164\u3164", "\u2800", " \u200C "]) {
+      const res = await request(app)
+        .post("/api/tasks")
+        .send({ title, skillIds: [FRONTEND] });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain("Please enter a title with visible text");
+    }
   });
 
   it("still creates the task when the LLM fails", async () => {
@@ -568,7 +585,7 @@ describe("reading tasks, developers and skills", () => {
 });
 
 describe("more assignment and status rules", () => {
-  it("lets anyone take a task with no required skills", async () => {
+  it("doesn't assign a task until its skills are known", async () => {
     const brokenLlm: SkillClassifier = async () => {
       throw new Error("down");
     };
@@ -576,7 +593,59 @@ describe("more assignment and status rules", () => {
       .post("/api/tasks")
       .send({ title: "No skills" });
     const res = await request(app).patch(`/api/tasks/${created.body.id}`).send({ developerId: ALICE });
+    expect(res.status).toBe(422);
+    expect(res.body.error).toBe(
+      "This task has no required skills yet, so it cannot be assigned. Please select its skills first.",
+    );
+    // Picking the skills and the assignee together works.
+    const both = await request(app)
+      .patch(`/api/tasks/${created.body.id}`)
+      .send({ skillIds: [FRONTEND], developerId: ALICE });
+    expect(both.status).toBe(200);
+  });
+
+  it("saves a title fix on a task with no skills even when the LLM is down", async () => {
+    const brokenLlm: SkillClassifier = async () => {
+      throw new Error("down");
+    };
+    const broken = createApp(db, brokenLlm, { createLimitPerMinute: 1000 });
+    const created = await request(broken).post("/api/tasks").send({ title: "Profle page" });
+    const res = await request(broken)
+      .patch(`/api/tasks/${created.body.id}`)
+      .send({ title: "Profile page", skillIds: [] });
     expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ title: "Profile page", skills: [] });
+  });
+
+  it("saves an edit and its new subtasks together, or neither", async () => {
+    const task = await createTask({ title: "Old title", skillIds: [BACKEND] });
+    const refused = await request(app)
+      .patch(`/api/tasks/${task.id}`)
+      .send({ title: "New title", subtasks: [{ title: "Hidden\u200Btext", skillIds: [BACKEND] }] });
+    expect(refused.status).toBe(422);
+    const unchanged = (await request(app).get(`/api/tasks/${task.id}`)).body;
+    expect(unchanged).toMatchObject({ title: "Old title", subtasks: [] });
+
+    const saved = await request(app)
+      .patch(`/api/tasks/${task.id}`)
+      .send({ title: "New title", subtasks: [{ title: "Upload API", subtasks: [{ title: "Page" }] }] });
+    expect(saved.status).toBe(200);
+    expect(saved.body).toMatchObject({
+      title: "New title",
+      subtasks: [{ title: "Upload API", skills: [{ name: "Backend" }], subtasks: [{ title: "Page" }] }],
+    });
+  });
+
+  it("refuses new subtasks in an edit that closes the task", async () => {
+    const task = await createTask({ title: "T", skillIds: [BACKEND] });
+    const res = await request(app)
+      .patch(`/api/tasks/${task.id}`)
+      .send({ status: "Done", subtasks: [{ title: "S", skillIds: [BACKEND] }] });
+    expect(res.status).toBe(422);
+    expect((await request(app).get(`/api/tasks/${task.id}`)).body).toMatchObject({
+      status: "To-do",
+      subtasks: [],
+    });
   });
 
   it("rejects a developer that doesn't exist", async () => {

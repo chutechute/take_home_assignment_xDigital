@@ -38,8 +38,8 @@ describe("qualifiedDevelopers", () => {
     expect(names(qualifiedDevelopers(task({ skills: [FRONTEND, BACKEND] }), developers))).toEqual(["Carol"]);
   });
 
-  it("allows everyone when the task needs no skills", () => {
-    expect(qualifiedDevelopers(task(), developers)).toHaveLength(4);
+  it("allows nobody until the task's skills are known", () => {
+    expect(qualifiedDevelopers(task(), developers)).toHaveLength(0);
   });
 });
 

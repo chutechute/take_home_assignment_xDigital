@@ -1,5 +1,6 @@
 services:
   db:
+    restart: unless-stopped # brings a crashed container back
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: postgres
@@ -14,6 +15,7 @@ services:
       retries: 20
 
   backend:
+    restart: unless-stopped
     build: ./backend
     environment:
       DATABASE_URL: postgres://postgres:postgres@db:5432/taskapp
@@ -36,6 +38,7 @@ services:
       retries: 10
 
   frontend:
+    restart: unless-stopped
     build: ./frontend
     ports:
       - "3000:80"

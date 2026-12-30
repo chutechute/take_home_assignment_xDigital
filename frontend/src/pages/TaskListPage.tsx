@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import { api } from "../api";
 import Icon from "../components/Icon";
 import FilterBar from "../components/FilterBar";
@@ -7,14 +7,16 @@ import TaskBoard from "../components/TaskBoard";
 import TaskRow from "../components/TaskRow";
 import { filterTree, flattenTasks, isFiltering, matches, NO_FILTERS, type Filters } from "../filters";
 import { countByStatus, withStatus } from "../taskRules";
-import type { Developer, NewTask, Skill, Status, Task, TaskChanges } from "../types";
+import type { Developer, Skill, Status, Task, TaskChanges } from "../types";
 
 export default function TaskListPage() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [developers, setDevelopers] = useState<Developer[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  // A notice handed over by the create page (for example skills the AI couldn't identify).
+  const notice = (useLocation().state as { notice?: string } | null)?.notice;
+  const [error, setError] = useState(notice ?? "");
   const [loadFailed, setLoadFailed] = useState(false);
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [view, setView] = useState<"list" | "board">("list");
@@ -35,24 +37,29 @@ export default function TaskListPage() {
   }, []);
 
   /**
-   * Sends a change to the backend, then reloads the list so it matches the database.
+   * Sends a change to the backend, then reloads the list so it matches the database. The list
+   * is reloaded after a refusal too, since a refusal often means the page is out of date (for
+   * example a task deleted in another tab).
    * Returns the backend's message if the change was refused, or null if it was saved. If the
    * change was saved but the reload fails, it still returns null, so the form doesn't offer
    * to save the same thing twice.
    */
   async function save(send: () => Promise<unknown>): Promise<string | null> {
     setError("");
+    let refused: string | null = null;
     try {
       await send();
     } catch (err) {
-      return (err as Error).message;
+      refused = (err as Error).message;
     }
     try {
       setTasks(await api.getTasks());
     } catch {
-      setError("Your change was saved, but the list could not be refreshed. Please reload the page.");
+      if (!refused) {
+        setError("Your change was saved, but the list could not be refreshed. Please reload the page.");
+      }
     }
-    return null;
+    return refused;
   }
 
   /** Status and assignee changes: a refusal is shown in the page's message box. */
@@ -67,10 +74,6 @@ export default function TaskListPage() {
 
   /** Deletes a task and its subtasks; resolves to the refusal message, or null. */
   const deleteTask = (taskId: number) => save(() => api.deleteTask(taskId));
-
-  /** Adds new subtasks (with their own subtasks, if any) under an existing task, in one request. */
-  const addSubtasks = (parentId: number, subtasks: NewTask[]) =>
-    save(() => api.createSubtasks(parentId, subtasks));
 
   /**
    * Moves a board card straight away, then saves. If the backend refuses (for example a parent
@@ -209,7 +212,7 @@ export default function TaskListPage() {
               total={counts.all}
             />
           </div>
-          {(view === "board" ? cards.length : visible.tasks.length) === 0 ? (
+          {(view === "board" ? cards.length : visible.tasks.length) === 0 && (
             <div className="empty">
               <p>No tasks match these filters.</p>
               <button
@@ -220,10 +223,11 @@ export default function TaskListPage() {
                 Clear filters
               </button>
             </div>
-          ) : view === "board" ? (
-            <TaskBoard cards={cards} onMove={move} />
-          ) : (
-            <div className="table" role="table" aria-label="Tasks">
+          )}
+          {view === "board" && cards.length > 0 && <TaskBoard cards={cards} onMove={move} />}
+          {/* The list stays mounted (only hidden) on the board, so an open editor keeps what was typed. */}
+          {visible.tasks.length > 0 && (
+            <div className="table" role="table" aria-label="Tasks" hidden={view !== "list"}>
               <div className="task-row table-head" role="row">
                 <div role="columnheader">Task</div>
                 <div role="columnheader">Skills</div>
@@ -240,7 +244,6 @@ export default function TaskListPage() {
                   onUpdate={update}
                   onEdit={editTask}
                   onDelete={deleteTask}
-                  onAddSubtasks={addSubtasks}
                   matched={filtering ? visible.matched : undefined}
                   fullTasks={fullTasks}
                 />
