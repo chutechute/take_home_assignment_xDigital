@@ -123,14 +123,14 @@ input {
   font-size: 18px;
 }
 .brand-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, var(--cyan), #955db4);
-  color: #fff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  flex: none;
+}
+.brand-name {
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.brand-name strong {
+  font-weight: 800;
 }
 .tabs {
   display: flex;
