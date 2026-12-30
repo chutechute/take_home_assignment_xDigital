@@ -560,6 +560,25 @@ describe("Adding subtasks from the editor", () => {
     expect(screen.queryByRole("form", { name: "Edit Profile page" })).not.toBeInTheDocument();
   });
 
+  it("shows a refused edit inside the editor, next to the title, and keeps the form open", async () => {
+    const user = userEvent.setup();
+    const reason =
+      'Unable to process the title "this is junk!". It does not appear to be a valid task description. Please revise the title or select the required skills manually.';
+    fetchMock.mockImplementation((url: string, options?: RequestInit) => {
+      if (options?.method === "PATCH") return json({ error: reason }, 422);
+      return json(url === "/api/tasks" ? tasks : url === "/api/developers" ? developers : skills);
+    });
+    renderAt("/");
+    await user.click(await screen.findByRole("button", { name: "Edit Profile page" }));
+    const editor = screen.getByRole("form", { name: "Edit Profile page" });
+    await user.clear(within(editor).getByLabelText("Title"));
+    await user.type(within(editor).getByLabelText("Title"), "this is junk!");
+    await user.click(within(editor).getByRole("button", { name: "Save changes" }));
+    expect(await within(editor).findByRole("alert")).toHaveTextContent(reason);
+    expect(screen.getAllByRole("alert")).toHaveLength(1); // not repeated at the top of the page
+    expect(within(editor).getByLabelText("Title")).toHaveValue("this is junk!");
+  });
+
   it("asks for a title before saving a new subtask", async () => {
     const user = userEvent.setup();
     renderAt("/");

@@ -8,8 +8,9 @@ import TaskFormNode from "./TaskFormNode";
 interface Props {
   task: Task;
   skills: Skill[];
-  onSave: (changes: TaskChanges) => Promise<boolean>; // true when the backend accepted it
-  onAddSubtasks: (subtasks: NewTask[]) => Promise<boolean>; // true when the backend created them
+  // Both resolve to the backend's message when it refuses, or null when it saved.
+  onSave: (changes: TaskChanges) => Promise<string | null>;
+  onAddSubtasks: (subtasks: NewTask[]) => Promise<string | null>;
   onCancel: () => void;
 }
 
@@ -42,11 +43,21 @@ export default function TaskEditor({ task, skills, onSave, onAddSubtasks, onCanc
 
     setError("");
     setSaving(true);
-    if (Object.keys(changes).length > 0 && !(await onSave(changes))) return setSaving(false);
+    // A refusal (for example a title the AI flags) is shown here in the form, next to what
+    // the user typed, not at the top of the page where they may not see it.
+    const refused = Object.keys(changes).length > 0 ? await onSave(changes) : null;
+    if (refused) {
+      setError(refused);
+      return setSaving(false);
+    }
     // All new subtasks are saved in one request: either all of them are added, or none are
     // and the form keeps them (with the reason shown above the list) to fix and save again.
     if (newSubtasks.length > 0) {
-      if (!(await onAddSubtasks(newSubtasks.map(toNewTask)))) return setSaving(false);
+      const refusedSubtasks = await onAddSubtasks(newSubtasks.map(toNewTask));
+      if (refusedSubtasks) {
+        setError(refusedSubtasks);
+        return setSaving(false);
+      }
       setNewSubtasks([]);
     }
     setSaving(false);

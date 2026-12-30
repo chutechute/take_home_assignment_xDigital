@@ -36,27 +36,34 @@ export default function TaskListPage() {
 
   /**
    * Sends a change to the backend, then reloads the list so it matches the database.
-   * Returns false (and shows the backend's message) only if the change was refused. If the
-   * change was saved but the reload fails, it still returns true, so the form doesn't offer
+   * Returns the backend's message if the change was refused, or null if it was saved. If the
+   * change was saved but the reload fails, it still returns null, so the form doesn't offer
    * to save the same thing twice.
    */
-  async function save(send: () => Promise<unknown>): Promise<boolean> {
+  async function save(send: () => Promise<unknown>): Promise<string | null> {
     setError("");
     try {
       await send();
     } catch (err) {
-      setError((err as Error).message);
-      return false;
+      return (err as Error).message;
     }
     try {
       setTasks(await api.getTasks());
     } catch {
       setError("Your change was saved, but the list could not be refreshed. Please reload the page.");
     }
-    return true;
+    return null;
   }
 
-  const update = (taskId: number, changes: TaskChanges) => save(() => api.updateTask(taskId, changes));
+  /** Status and assignee changes: a refusal is shown in the page's message box. */
+  async function update(taskId: number, changes: TaskChanges): Promise<boolean> {
+    const refused = await save(() => api.updateTask(taskId, changes));
+    if (refused) setError(refused);
+    return !refused;
+  }
+
+  // The editor shows a refusal inside its own form, next to what the user typed.
+  const editTask = (taskId: number, changes: TaskChanges) => save(() => api.updateTask(taskId, changes));
 
   /** Adds new subtasks (with their own subtasks, if any) under an existing task, in one request. */
   const addSubtasks = (parentId: number, subtasks: NewTask[]) =>
@@ -146,7 +153,7 @@ export default function TaskListPage() {
       </section>
 
       {error && (
-        <div role="alert" className="alert">
+        <div role="alert" className="alert toast">
           <Icon name="alert" size={18} />
           <span>{error}</span>
           <button type="button" className="alert-close" aria-label="Dismiss" onClick={() => setError("")}>
@@ -228,6 +235,7 @@ export default function TaskListPage() {
                   developers={developers}
                   skills={skills}
                   onUpdate={update}
+                  onEdit={editTask}
                   onAddSubtasks={addSubtasks}
                   matched={filtering ? visible.matched : undefined}
                   fullTasks={fullTasks}

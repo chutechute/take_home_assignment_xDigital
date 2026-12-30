@@ -13,7 +13,9 @@ interface Props {
   developers: Developer[];
   skills: Skill[];
   onUpdate: (taskId: number, changes: TaskChanges) => Promise<boolean>;
-  onAddSubtasks: (parentId: number, subtasks: NewTask[]) => Promise<boolean>;
+  /** Saves an edit from the editor; resolves to the backend's refusal message, or null. */
+  onEdit: (taskId: number, changes: TaskChanges) => Promise<string | null>;
+  onAddSubtasks: (parentId: number, subtasks: NewTask[]) => Promise<string | null>;
   /** While filtering: the ids that match. Other rows are only shown as context, faded. */
   matched?: Set<number>;
   /** The unfiltered tasks by id, so progress and the Done rule count every subtask, even hidden ones. */
@@ -33,6 +35,7 @@ export default function TaskRow({
   developers,
   skills,
   onUpdate,
+  onEdit,
   onAddSubtasks,
   matched,
   fullTasks,
@@ -142,7 +145,7 @@ export default function TaskRow({
             <TaskEditor
               task={task}
               skills={skills}
-              onSave={(changes) => onUpdate(task.id, changes)}
+              onSave={(changes) => onEdit(task.id, changes)}
               onAddSubtasks={(subtasks) => onAddSubtasks(task.id, subtasks)}
               onCancel={() => setEditing(false)}
             />
@@ -159,6 +162,7 @@ export default function TaskRow({
             developers={developers}
             skills={skills}
             onUpdate={onUpdate}
+            onEdit={onEdit}
             onAddSubtasks={onAddSubtasks}
             matched={matched}
             fullTasks={fullTasks}
