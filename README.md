@@ -1,12 +1,30 @@
 # Task Assignment App
 
+[![CI](https://github.com/chutechute/take_home_assignment_xDigital/actions/workflows/ci.yml/badge.svg)](https://github.com/chutechute/take_home_assignment_xDigital/actions/workflows/ci.yml)
+
 A full-stack app for creating tasks (with nested subtasks), assigning them to developers who have the right skills, and tracking their status. Skills that the user doesn't pick are identified automatically by an LLM (on Groq).
 
-- **Frontend:** React 19 + TypeScript, built with Vite, served by nginx
-- **Backend:** Node.js + Express 5 + TypeScript
-- **Database:** PostgreSQL 17
-- **LLM:** `openai/gpt-oss-20b` on the Groq API (strict structured JSON output)
-- **Runs with:** Docker Compose
+![Task list: summary cards, filters, and tasks with their skills, status and assignee](docs/screenshots/task-list.png)
+
+| Layer     | Technology                                                      |
+| --------- | --------------------------------------------------------------- |
+| Frontend  | React 19 + TypeScript, built with Vite, served by nginx         |
+| Backend   | Node.js + Express 5 + TypeScript                                |
+| Database  | PostgreSQL 17                                                   |
+| LLM       | `openai/gpt-oss-20b` on the Groq API (strict structured output) |
+| Runs with | Docker Compose                                                  |
+| Quality   | 126 automated tests, lint, format and type checks in CI         |
+
+## Contents
+
+- [Quick start (Docker)](#quick-start-docker)
+- [How the brief is covered](#how-the-brief-is-covered)
+- [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
+- [Running without Docker](#running-without-docker-for-development) · [Tests](#tests)
+- [System design](#system-design): [request flow](#how-a-request-flows), [architecture](#architecture), [database](#database-schema), [business rules](#business-rules-enforced-in-the-backend), [LLM](#llm-skill-identification-part-5), [guardrails](#llm-guardrails)
+- [Logging](#logging) · [API](#api) · [Frontend](#frontend)
+- [Coding practices](#coding-practices) · [Libraries and why](#libraries-and-why)
+- [Assumptions](#assumptions) · [What I would add with more time](#what-i-would-add-with-more-time) · [Project structure](#project-structure)
 
 ---
 
@@ -15,8 +33,8 @@ A full-stack app for creating tasks (with nested subtasks), assigning them to de
 You need Docker Desktop (or Docker Engine with the Compose plugin).
 
 ```bash
-git clone <this-repo-url>
-cd <repo-folder>
+git clone https://github.com/chutechute/take_home_assignment_xDigital.git
+cd take_home_assignment_xDigital
 cp .env.example .env          # then put your Groq API key in .env
 docker compose up --build
 ```
@@ -33,7 +51,23 @@ The backend's port 8000 is only open inside Docker's network, so the only way in
 
 The backend creates the tables and seeds the developers and skills on start-up, so there is nothing else to set up. To start again with an empty database: `docker compose down -v`.
 
-### Configuration
+## How the brief is covered
+
+| Part            | Requirement                                                                       | Where it's done                                                                                            |
+| --------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| 1. Database     | Developers, tasks and skills; tasks only go to developers with the skills         | [Schema](#database-schema) in `backend/src/db/schema.ts`; the rule in `routes/tasks.ts`                    |
+|                 | Seed Alice, Bob, Carol, Dave and their skills                                     | `SEED_SQL` in `schema.ts`, run on every start-up (idempotent)                                              |
+| 2. Backend API  | Create and read tasks; assign by skill; change status; read developers and skills | [API](#api): `routes/tasks.ts`, `developers.ts`, `skills.ts`                                               |
+| 3. Frontend     | SPA with a Task List page (assign, change status) and a Task Creation page        | [Frontend](#frontend): `TaskListPage.tsx`, `CreateTaskPage.tsx`                                            |
+| 4. Subtasks     | Subtasks with the same properties, nested to any depth                            | `parent_id` on `tasks`; recursive `TaskFormNode` and `TaskRow` components                                  |
+|                 | A task can be Done only when all its subtasks are Done                            | [Business rules](#business-rules-enforced-in-the-backend), checked under row locks                         |
+| 5. LLM skills   | Tasks and subtasks without skills get them from an LLM, automatically             | [LLM skill identification](#llm-skill-identification-part-5): `llm.ts`, with [guardrails](#llm-guardrails) |
+| 6. Containers   | Whole solution runs with `docker compose`                                         | `docker-compose.yml`, multi-stage `Dockerfile`s, health checks                                             |
+| 7. Deliverables | Public repo with a README on setup, system design, API and libraries              | This README: [system design](#system-design), [API](#api), [libraries](#libraries-and-why)                 |
+
+Beyond the brief: editing and deleting tasks, a board view with drag and drop, search and filters, dark mode, structured logging, rate limiting, CI, and 126 tests.
+
+## Configuration
 
 | Variable                  | Where                | Default                                               | Purpose                                                              |
 | ------------------------- | -------------------- | ----------------------------------------------------- | -------------------------------------------------------------------- |
@@ -46,6 +80,17 @@ The backend creates the tables and seeds the developers and skills on start-up, 
 | `CREATE_LIMIT_PER_MINUTE` | backend env          | `10`                                                  | Most requests that may call the AI one client can make per minute    |
 
 Without `GROQ_API_KEY` the app still works; tasks created without skills simply stay without skills (a warning is logged at start-up). An invalid `CREATE_LIMIT_PER_MINUTE` (not a whole number of 1 or more) stops the backend at start-up with a clear message, instead of quietly turning the rate limit off.
+
+## Troubleshooting
+
+| Symptom                                               | Cause and fix                                                                                                                                        |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `port is already allocated` on start-up               | Something else uses port 3000. Stop it, or change the left side of `"3000:80"` in `docker-compose.yml`.                                              |
+| New tasks are saved without skills                    | `GROQ_API_KEY` is missing or wrong in `.env`, or Groq is unreachable. `docker compose logs backend` shows the reason. Pick skills by hand meanwhile. |
+| `Too many tasks have been created or edited...` (429) | The per-client limit on requests that use the AI. Wait a minute, or raise `CREATE_LIMIT_PER_MINUTE` in `.env` for local testing.                     |
+| `Unable to process the title...` (422)                | The AI judged the title not to be a real task (for example an instruction to the AI). Reword it, or pick the skills yourself.                        |
+| Old data after pulling a new version                  | `docker compose down -v` wipes the database volume; the next start re-creates and re-seeds it.                                                       |
+| The page looks out of date after a rebuild            | Reload once. `index.html` is never cached, so this shouldn't happen; if it does, a hard reload (Cmd/Ctrl + Shift + R) clears it.                     |
 
 ## Running without Docker (for development)
 
@@ -82,8 +127,29 @@ npm run lint && npm run format:check && npm run typecheck
 cd frontend && npm install && npm test
 ```
 
-- **Backend (76 tests):** integration tests call the real Express app with `supertest` against a real PostgreSQL database, with a fake LLM so they are fast and predictable. They cover reading tasks, skills and developers (including 404s and invalid ids), creating nested tasks in order, input limits (title length, hidden characters, invalid JSON, too many tasks), LLM skill identification (including when the LLM fails or finds nothing), refusing prompt injection, SQL injection and HTML titles, the rate limit, editing (including letting the LLM re-pick skills from an edited title, and refusing a flagged one), adding several subtasks under an existing task in one request (and refusing a Done or missing parent, including one closed while the LLM was working), the assignment skill check (also when skills change), the subtask "Done" and reopen rules, requests that race each other (closing a parent while reopening its subtask, assigning while changing skills), keeping the skills when the LLM fails during an edit, the rate limit on edits that ask the AI, 4xx instead of 500 for huge ids, malformed URLs, unknown charsets and very deep nesting, unknown fields, Persian text and family emoji, a health check that fails when the database is down, and deleting a task with all its subtasks and skills (or just a subtask). Unit tests check `buildTree`, the Groq request and response parsing with `fetch` mocked, and that logs never contain secrets.
-- **Frontend (50 tests):** unit tests for the assignee filter, subtask progress, summary counts, search and filter rules, and moving a card, and React Testing Library tests for listing tasks and subtasks, showing HTML in titles as plain text, showing why the backend refused a new task, showing a refused edit inside the editor, deleting a task after a confirmation (and calling it off), filtering assignees by skill, disabling "Done", showing API errors, the AI badge, the unassigned count, collapsing subtasks, editing a task (and cancelling, clearing the skills so AI picks them, or adding subtasks from the editor), changing status and assignee, enabling "Done" once subtasks are Done, the empty state, a failed load, switching pages without a reload, the AI disclaimer, creating a task with nested subtasks or removing one, search and filters (including the faded parent rows), the board (cards per column, moving by menu and by drag and drop, snapping back with the reason when the backend refuses, without undoing another move saved meanwhile, filters), a not-found page for unknown URLs, not offering to save a subtask twice when it was saved but the list didn't refresh, the summary cards as quick filters, progress and the Done rule still counting subtasks hidden by a filter, and switching to dark mode and remembering it.
+**126 tests in total.** Every one runs in CI on each push, together with lint, format check and type check.
+
+| Suite                             | Tests | What it proves                                                                                 |
+| --------------------------------- | ----: | ---------------------------------------------------------------------------------------------- |
+| `backend/tests/api.test.ts`       |    65 | Every route through real HTTP calls against a real PostgreSQL, with a fake LLM. Grouped below. |
+| `backend/tests/llm.test.ts`       |     6 | The Groq request (prompt, strict schema, timeout) and parsing its answer, with `fetch` mocked. |
+| `backend/tests/logger.test.ts`    |     2 | The API key never reaches the logs; request ids are returned.                                  |
+| `backend/tests/tree.test.ts`      |     3 | Flat rows become the right nested task tree.                                                   |
+| `frontend/src/App.test.tsx`       |    38 | What a user sees and does, with React Testing Library and a faked API. Grouped below.          |
+| `frontend/src/taskRules, filters` |    12 | Pure helpers: qualified developers, subtask progress, counts, search and filters.              |
+
+What the integration and component tests cover:
+
+| Area               | Covered                                                                                                                                                                                                                                                     |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reading            | Tasks with nested subtasks in order, developers and skills, 404s and invalid ids                                                                                                                                                                            |
+| Creating           | Nested trees in one transaction, adding several subtasks to an existing task, refusing a Done or missing parent                                                                                                                                             |
+| Business rules     | Assignment by skill (also when skills change), the Done rule at any depth, no reopening under a Done parent, deleting tasks with their subtasks                                                                                                             |
+| Requests at once   | Closing a parent while its subtask is reopened, assigning while skills change, a parent closed while the LLM works: the rules still hold                                                                                                                    |
+| LLM                | One call per request, skills picked for titles without them, flagged titles refused, failures handled (save without skills on create, 503 and skills kept on edit)                                                                                          |
+| Input and security | Length and count limits, hidden characters (but Persian text and emoji allowed), unknown fields, SQL injection and HTML titles stored harmlessly, 4xx instead of 500 for bad input, rate limit                                                              |
+| Operations         | Health check fails when the database is down; logs never contain the API key                                                                                                                                                                                |
+| User interface     | Listing, filtering and the summary cards, assigning and status changes, the board with drag and drop and snap-back, creating nested tasks, editing, deleting with a confirmation, error messages shown where the user is looking, dark mode, not-found page |
 
 ---
 
@@ -233,8 +299,8 @@ The backend writes **structured JSON logs** with [pino](https://getpino.io), one
 - **Every request** is logged when it finishes: method, URL, status code and time taken. 4xx are logged as `warn`, 5xx as `error`.
 - **Request ids:** each request gets an id (or reuses the caller's `X-Request-Id`). It's returned in the `X-Request-Id` response header and included in every log line for that request, so all logs of one request can be found together.
 - **LLM calls:** each one is logged with the task title (first 80 characters), the skills returned and how long it took; failures are logged as warnings with the error.
-- **Business events:** tasks created (id and how many) and updated (what changed). Rejected requests are logged with the reason, e.g. `Alice cannot be assigned to this task. Missing required skill(s): Backend.`, and suspected attacks are logged as `Possible LLM attack: request refused` or `Hidden characters in title: request refused` with the titles, and rate-limited requests as `Rate limit reached` with the client address.
-- **Errors:** unexpected errors are logged with their stack trace; the client only gets `Internal server error`. Start-up failures (e.g. the database is unreachable) and unhandled promise rejections are logged before the process exits.
+- **Business events:** tasks created (ids and how many), updated (what changed) and deleted (with how many subtasks). Rejected requests are logged with the reason, e.g. `Alice cannot be assigned to this task. Missing required skill(s): Backend.`, and suspected attacks are logged as `Possible LLM attack: request refused` or `Hidden characters in title: request refused` with the titles, and rate-limited requests as `Rate limit reached` with the client address.
+- **Errors:** unexpected errors are logged with their stack trace; the client only gets `An unexpected error occurred. Please try again later.` Start-up failures (e.g. the database is unreachable) and unhandled promise rejections are logged before the process exits.
 - **No secrets:** the Groq key is never passed to the logger (start-up only logs whether it is set and which model), and pino's `redact` option blanks `apiKey`, `GROQ_API_KEY`, `authorization` and cookie fields if they ever are. A test checks this.
 
 ---
@@ -337,9 +403,27 @@ Base URL: `http://localhost:3000/api` (through nginx; with `npm run dev`, the ba
 
 A **single-page application** (React Router): the browser loads the app once, and moving between the Task List and Create pages swaps React components without a page reload. Opening or refreshing `/create` directly also works, because nginx sends `index.html` for every non-API path and React Router shows the right page.
 
-- **Tasks (`/`)**: a purple header band with summary cards (counts by status and unassigned, subtasks included). **All tasks**, **To-do**, **In progress** and **Done** pick the status (All tasks means any status). **Unassigned** is a separate on/off filter that combines with any of them, for example To-do and Unassigned together. A **search box and filters** (status, skill, assignee or unassigned) work in both views; filtering happens in the browser, so the API is unchanged. In the list, a subtask that matches keeps its parent rows visible but faded, so the tree still makes sense. **List / Board** switches the view; the list is the default. The **board** has To-do, In Progress and Done columns with every task and subtask as its own card (subtasks say which task they belong to). Cards can be dragged between columns or moved with the menu on each card, which also works by keyboard. A card moves at once; if the backend refuses (for example a parent whose subtasks aren't Done), it snaps back and the reason is shown. The list view is a table of all tasks with subtasks indented under their parent and collapsible. Tasks with subtasks show a progress bar. Skills are coloured tags, with an **AI** badge when the LLM identified them. Status and assignee are dropdowns that save straight away. The assignee list only shows developers who have all the required skills, and "Done" is disabled until every subtask is Done. The pencil button next to a title opens an inline editor to change the title and skills, e.g. to fix a wrong AI pick. Clearing every skill there hands the choice back to the AI, as on the create page. **Delete task** in the editor asks once more, saying how many subtasks will go with it, before deleting. The editor can also add new subtasks (nested as deep as needed, with the same form as the create page), except under a Done task. If the backend still rejects a change, its message is shown where it can be seen: inside the editor for an edit (for example a title the AI flags), and in a message box at the bottom of the window for a status or assignee change.
-- **Dark mode**: the moon/sun button in the top bar. It starts from the system setting, the choice is saved in the browser, and it's applied before the page draws so there is no white flash.
-- **Create (`/create`)**: a card for the task, with **Add subtask** on every card, so subtasks nest to any depth (joined by connector lines). Skills are toggle chips; when none is picked, the card says AI will choose them from the title, and the summary shows a note that AI can make mistakes and its picks can be edited. A summary panel counts tasks, subtasks and how many will use AI, and the Save button says how many tasks will be created.
+![Board view in dark mode: To-do, In Progress and Done columns](docs/screenshots/board-dark.png)
+
+**Task list (`/`)**
+
+- **Summary cards** count tasks by status and unassigned, subtasks included. Clicking one filters the list: All tasks, To-do, In progress and Done pick the status; Unassigned is an on/off filter that combines with them.
+- **Search and filters** (status, skill, assignee or unassigned) work in both views. Filtering happens in the browser. A matching subtask keeps its parent rows visible but faded, so the tree still makes sense.
+- **List view** (default): a table with subtasks indented under their parent and collapsible. Tasks with subtasks show a progress bar. Skills are coloured tags, with an **AI** badge when the LLM picked them.
+- **Board view**: To-do, In Progress and Done columns, with every task and subtask as a card. Drag a card, or use its menu (works by keyboard). A card moves at once; if the backend refuses, it snaps back and the reason is shown.
+- **Status and assignee** are dropdowns that save straight away. The assignee list only shows developers with every required skill, and "Done" is disabled until every subtask is Done.
+- **Editing**: the pencil next to a title opens an inline editor for the title and skills (for example to fix a wrong AI pick). Clearing every skill hands the choice back to the AI. The editor can also add subtasks, except under a Done task, and **Delete task** asks once more, naming how many subtasks go with it.
+- **Errors** appear where the user is looking: inside the editor for an edit, and in a message box at the bottom of the window for a status or assignee change.
+
+**Create task (`/create`)**
+
+![Create page: a task with two subtasks and a summary panel](docs/screenshots/create-task.png)
+
+- One card per task, with **Add subtask** on every card, so subtasks nest to any depth (joined by connector lines).
+- Skills are toggle chips. When none is picked, the card says the AI will choose them, and the summary notes that AI can make mistakes.
+- The summary panel counts tasks, subtasks and how many will use AI; the Save button says how many tasks will be created.
+
+**Dark mode**: the moon/sun button in the top bar. It follows the system setting until changed, remembers the choice, and is applied before the page draws, so there is no white flash.
 
 Key components:
 
@@ -361,14 +445,16 @@ Each item below can be seen in the code.
 - **Business rules enforced on the server:** the UI also hides invalid choices, but the backend is the source of truth.
 - **Database integrity:** foreign keys, a `CHECK` constraint on status, unique names, a transaction around creating a task tree (all or nothing), and an index on `parent_id`.
 - **Security basics:** parameterised SQL (`$1`) everywhere against SQL injection, React's escaping against XSS, a per-client rate limit, input length and size limits, secrets only from environment variables (`.env` is git-ignored, `.env.example` documents them), and the backend container runs as a non-root user.
-- **Consistent errors:** one error handler returns `{ "error": "..." }` with meaningful status codes (400, 404, 422, 500) and never leaks internal details.
+- **Consistent errors:** one error handler returns `{ "error": "..." }` with meaningful status codes (400, 404, 422, 429, 503, 500) and never leaks internal details.
 - **Observability:** structured logs with request ids (see Logging).
+- **Concurrency safety:** business rules are checked inside the transaction after row locks, so simultaneous requests can't break them (tested).
 - **Resilience:** LLM timeout and fallback, database health checks in Docker Compose, the frontend waits for a healthy backend, and graceful shutdown on `SIGTERM`.
 - **Automated tests:** 76 backend and 50 frontend tests (integration, unit and component).
 - **Code quality tooling:** oxlint for linting, Prettier for formatting (`.editorconfig` too), and `tsc` for type checks, with `npm run lint`, `format:check` and `typecheck` scripts.
 - **Continuous integration:** `.github/workflows/ci.yml` runs lint, format check, type check and tests (with a PostgreSQL service) on every push and pull request.
 - **Small, reproducible containers:** multi-stage Docker builds, `npm ci` from lock files, dependency install cached before the code is copied.
 - **Git history:** small commits, each with one purpose.
+- **Documentation:** this README, a [system design diagram](docs/system-design.svg), and comments that explain _why_ in the code.
 
 ## Libraries and why
 
@@ -412,22 +498,30 @@ No CSS framework is used; the styling is one small CSS file.
 ```
 backend/
   src/
-    server.ts            starts the server (reads env, migrates, listens)
-    app.ts               builds the Express app (used by server and tests)
-    errors.ts            HttpError and the JSON error handler
-    logger.ts            structured logging, request ids, secret redaction
-    llm.ts               Groq skill classifier (one call per request)
+    server.ts              starts the server: reads and checks settings, migrates, listens, shuts down cleanly
+    app.ts                 builds the Express app (used by the server and the tests): middleware, rate limit, routes
+    errors.ts              HttpError, the JSON error handler, id parsing
+    logger.ts              structured logging, request ids, secret redaction
+    llm.ts                 Groq skill classifier: prompt, strict schema, answer checks
     db/pool.ts, schema.ts  connection pool, schema and seed data
-    routes/tasks.ts, developers.ts, skills.ts
-  tests/                 api.test.ts (integration), llm.test.ts, logger.test.ts (unit)
+    routes/tasks.ts        task routes and business rules (create, read, edit, delete, subtasks)
+    routes/developers.ts, skills.ts   read-only routes
+  tests/                   api (integration), llm, logger, tree (unit)
+  Dockerfile               multi-stage build, runs as a non-root user
 frontend/
   src/
-    App.tsx              navigation and routes
-    api.ts, types.ts     API client and shared types
-    pages/               TaskListPage, CreateTaskPage
-    components/          TaskRow, TaskFormNode (both recursive)
-    App.test.tsx
-  nginx.conf             static files + /api proxy
-docker-compose.yml
+    App.tsx                top bar, routes, not-found page
+    api.ts, types.ts       API client and shared types
+    pages/                 TaskListPage, CreateTaskPage
+    components/            TaskRow and TaskFormNode (recursive), TaskEditor, TaskBoard, FilterBar,
+                           SkillPicker, SkillTags, Avatar, Icon
+    taskRules.ts, filters.ts, theme.ts   pure helpers (tested on their own)
+    index.css              design tokens, light and dark themes
+    *.test.ts(x)           component and unit tests
+  nginx.conf               static files, SPA fallback, /api proxy, caching
+  Dockerfile               builds with Vite, serves with nginx
+docs/                      system design diagram and screenshots
+docker-compose.yml         db, backend and frontend, with health checks
+.env.example               settings to copy into .env
 .github/workflows/ci.yml   lint, format, type check and tests on every push
 ```
