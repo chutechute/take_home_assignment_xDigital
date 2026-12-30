@@ -323,6 +323,7 @@ input {
 }
 .alert span {
   flex: 1;
+  min-width: 0;
 }
 /* The task list's message box floats at the bottom of the window, so a refusal is seen
    wherever the user has scrolled to. */
@@ -425,8 +426,11 @@ input {
 .task-title,
 .card-title,
 .card-parent,
-.card-assignee {
-  /* A long word or URL with no spaces wraps instead of running over the other columns. */
+.card-assignee,
+.alert,
+.delete-confirm {
+  /* A long word or URL with no spaces (in a title, or quoted in a message) wraps instead of
+     running out of its box. */
   overflow-wrap: anywhere;
 }
 .task-title {
