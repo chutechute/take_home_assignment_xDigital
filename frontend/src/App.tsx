@@ -5,21 +5,28 @@ import CreateTaskPage from "./pages/CreateTaskPage";
 import TaskListPage from "./pages/TaskListPage";
 import { applyTheme, initialTheme } from "./theme";
 
-/** The app's own logo: two overlapping circles, a task's skills and a developer's, where they match. */
+/** The app's own logo: a puzzle piece with a tick, for a task that fits a developer's skills. */
 function BrandMark() {
   return (
     <svg className="brand-mark" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
-      <rect width="32" height="32" rx="9" fill="#ffffff" fillOpacity="0.12" />
-      <circle cx="12.5" cy="16" r="7.5" fill="none" stroke="#ba92d0" strokeWidth="2.4" />
-      <circle cx="19.5" cy="16" r="7.5" fill="none" stroke="#00ccff" strokeWidth="2.4" />
-      <path
-        d="M13.6 16.2l1.7 1.7 3.2-3.6"
-        fill="none"
-        stroke="#ffffff"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      <defs>
+        <linearGradient id="brand-tile" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#ba92d0" />
+          <stop offset="1" stopColor="#00ccff" />
+        </linearGradient>
+      </defs>
+      <rect width="32" height="32" rx="9" fill="url(#brand-tile)" />
+      <g transform="translate(-1.5 0)">
+        <path d="M7 10h5.5a3.5 3.5 0 0 1 7 0H25v5.5a3.5 3.5 0 0 1 0 7V26H7z" fill="#ffffff" />
+        <path
+          d="M11.5 18.5l3 3 5.5-6"
+          fill="none"
+          stroke="#5c068c"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </g>
     </svg>
   );
 }
@@ -35,7 +42,7 @@ export default function App() {
         <span className="brand">
           <BrandMark />
           <span className="brand-name">
-            Skill<strong>Match</strong>
+            Task<strong>Fit</strong>
           </span>
         </span>
         <nav className="tabs">
