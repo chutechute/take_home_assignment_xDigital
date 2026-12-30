@@ -89,26 +89,11 @@ cd frontend && npm install && npm test
 
 ## System design
 
-### Layered framework (top down)
+### How a request flows
 
-Each layer only talks to the one below it. A request starts with the user, goes through the React app and nginx to the Express API, where the business rules decide what happens, and only then reaches PostgreSQL or the Groq LLM. The right-hand column is cross-cutting: it applies to every layer.
+![How a request flows through the Task Assignment app: the browser, nginx, the Express API (guard, validate, AI picks missing skills, code checks the AI, business rules under row locks, save) and PostgreSQL](docs/system-design.svg)
 
-```mermaid
-block-beta
-  columns 5
-  U["1. Users: a reviewer in a browser, on the Task List and Create Task pages"]:4
-  X1["Cross-cutting"]
-  PL["2. Presentation<br/>React SPA"] P1["Pages<br/>TaskListPage<br/>CreateTaskPage"] P2["Components<br/>TaskRow, TaskEditor<br/>TaskBoard, FilterBar"] P3["Client logic and API client<br/>taskRules, filters, theme<br/>api.ts"] XS["Security<br/>input validation<br/>rate limits<br/>LLM guardrails<br/>React escaping<br/>parameterised SQL"]
-  EL["3. Edge<br/>nginx"] E1["Serves the SPA<br/>index.html fallback<br/>asset caching"]:2 E2["Reverse proxy<br/>/api to backend<br/>one origin, no CORS"] XO["Observability<br/>pino logs<br/>request ids<br/>API key redacted"]
-  AL["4. API<br/>Express"] A1["Middleware<br/>logs, body limit<br/>rate limit"] A2["Routes and validation<br/>tasks, developers, skills<br/>zod, hidden characters"] A3["Error handler<br/>400, 404, 422<br/>safe 500"] XQ["Quality<br/>strict TypeScript<br/>oxlint, prettier<br/>126 tests, CI"]
-  DL["5. Domain<br/>business rules"] D1["Assignment<br/>needs every<br/>required skill"] D2["Status<br/>Done only when<br/>subtasks are Done"] D3["AI skill picking<br/>one batched call<br/>suspicious refused"] XC["Configuration<br/>.env, key stays<br/>on the server"]
-  SL["6. Data and<br/>integration"] S1[("PostgreSQL<br/>5 tables, recursive CTEs<br/>transactions")]:2 S2["Groq LLM<br/>strict JSON schema<br/>15 s timeout"] space
-  IL["7. Infrastructure<br/>Docker Compose"] I1["db, backend and frontend containers, health checks set the start order"]:3 space
-  classDef layer fill:#5c068c,color:#fff,stroke:#5c068c
-  classDef cross fill:#f9effe,stroke:#ba92d0,color:#222
-  class PL,EL,AL,DL,SL,IL layer
-  class X1,XS,XO,XQ,XC cross
-```
+Every step is plain code except step 6, the only place an LLM is called, and only for tasks without skills. Its answer is checked by code in step 7 before anything is saved, and the business rules in step 8 never depend on the AI.
 
 ### Architecture
 
@@ -183,34 +168,6 @@ erDiagram
 - **Subtasks** are rows in the same `tasks` table with a `parent_id`. That gives a subtask exactly the same properties as a task, and allows any depth of nesting (an "adjacency list" tree). Deleting a task deletes its subtasks (`ON DELETE CASCADE`).
 - Reading a task with all of its subtasks uses a **recursive CTE** (`WITH RECURSIVE`), which walks down the `parent_id` links in one query. The backend then turns the flat rows into a nested JSON tree.
 - The schema lives in `backend/src/db/schema.ts`. Every statement is idempotent (`IF NOT EXISTS`, `ON CONFLICT DO NOTHING`), so it runs safely on every start-up.
-
-### Creating a task, step by step
-
-```mermaid
-sequenceDiagram
-    actor U as User
-    participant SPA as React SPA
-    participant API as Express API
-    participant LLM as Groq
-    participant DB as PostgreSQL
-
-    U->>SPA: Fill in title, skills and subtasks, press Create
-    SPA->>API: POST /api/tasks
-    API->>API: Rate limit, zod validation, hidden-character check
-    alt any task has no skills
-        API->>LLM: One call with every title that has no skills
-        LLM-->>API: Skills and a suspicious flag per title
-        alt a title is flagged
-            API-->>SPA: 422 with a plain-language reason (nothing saved)
-        end
-    end
-    API->>DB: BEGIN, insert the task tree and its skills, COMMIT
-    API-->>SPA: 201 with the saved tree
-    SPA->>API: GET /api/tasks
-    SPA-->>U: Task list with the new task
-```
-
-If Groq is slow, down or not configured, the call is skipped or times out after 15 seconds and the task is saved without skills, so the AI never blocks the user.
 
 ### Business rules (enforced in the backend)
 
