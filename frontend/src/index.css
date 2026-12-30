@@ -202,8 +202,14 @@ input {
   background: var(--bg);
 }
 .button-ghost {
+  /* Without a background of its own, a button gets the browser's grey one. */
+  background: transparent;
   color: var(--text-muted);
   font-weight: 500;
+}
+.button-ghost:hover:not(:disabled) {
+  background: var(--primary-soft, #f9effe);
+  color: var(--primary);
 }
 .button-block {
   width: 100%;
@@ -629,6 +635,18 @@ input {
 .button-delete {
   margin-right: auto;
   color: #b42318;
+}
+.button-delete:hover:not(:disabled) {
+  background: #fef3f2;
+  color: #b42318;
+}
+:root[data-theme="dark"] .button-ghost:hover:not(:disabled) {
+  background: rgba(186, 146, 208, 0.15);
+  color: #e6d4f0;
+}
+:root[data-theme="dark"] .button-delete:hover:not(:disabled) {
+  background: rgba(180, 35, 24, 0.2);
+  color: #fda29b;
 }
 .delete-confirm {
   display: flex;
