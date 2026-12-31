@@ -21,7 +21,7 @@ A full-stack app for creating tasks (with nested subtasks), assigning them to de
 - [How the brief is covered](#how-the-brief-is-covered)
 - [Configuration](#configuration) · [Troubleshooting](#troubleshooting)
 - [Running without Docker](#running-without-docker-for-development) · [Tests](#tests)
-- [System design](#system-design): [request flow](#how-a-request-flows), [architecture](#architecture), [database](#database-schema), [business rules](#business-rules-enforced-in-the-backend), [LLM](#llm-skill-identification-part-5), [guardrails](#llm-guardrails)
+- [System design](#system-design): [request flow](#how-a-request-flows), [database](#database-schema), [business rules](#business-rules-enforced-in-the-backend), [LLM](#llm-skill-identification-part-5), [guardrails](#llm-guardrails)
 - [Logging](#logging) · [API](#api) · [Frontend](#frontend)
 - [Coding practices](#coding-practices) · [Libraries and why](#libraries-and-why)
 - Deeper docs: [testing](docs/testing.md) · [guardrails](docs/guardrails.md) · [frontend](docs/frontend.md) · [engineering practices and logging](docs/engineering.md)
