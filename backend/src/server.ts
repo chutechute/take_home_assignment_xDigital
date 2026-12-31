@@ -28,7 +28,9 @@ try {
 if (GROQ_API_KEY) {
   logger.info({ model: GROQ_MODEL }, "LLM skill identification enabled");
 } else {
-  logger.warn("GROQ_API_KEY is not set: tasks created without skills will stay without skills");
+  logger.warn(
+    'GROQ_API_KEY is not set: tasks created without skills are saved as "Needs skills" for someone to pick',
+  );
 }
 const classify = GROQ_API_KEY ? createGroqClassifier(GROQ_API_KEY, GROQ_MODEL) : undefined;
 

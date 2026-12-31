@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useLocation } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import { api } from "../api";
 import Icon from "../components/Icon";
 import FilterBar from "../components/FilterBar";
@@ -20,6 +20,13 @@ export default function TaskListPage() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [view, setView] = useState<"list" | "board">("list");
+  const navigate = useNavigate();
+
+  // Show the create page's notice once: clear it from the history entry, so a reload or the
+  // Back button doesn't show it again.
+  useEffect(() => {
+    if (notice) navigate(".", { replace: true, state: null });
+  }, [notice, navigate]);
 
   // Load tasks and developers once, when the page opens.
   useEffect(() => {

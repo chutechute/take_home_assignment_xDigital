@@ -51,6 +51,7 @@ export default function TaskRow({
   const full = fullTasks?.get(task.id) ?? task;
   const progress = subtaskProgress(full);
   const allSubtasksDone = full.subtasks.every((sub) => sub.status === "Done");
+  const assignable = qualifiedDevelopers(task, developers);
 
   return (
     <>
@@ -143,7 +144,12 @@ export default function TaskRow({
             }
           >
             <option value="">Unassigned</option>
-            {qualifiedDevelopers(task, developers).map((dev) => (
+            {/* The current assignee always shows, even if they no longer qualify (for example
+                data saved before a rule changed), so the menu never shows the wrong name. */}
+            {task.developer && !assignable.some((dev) => dev.id === task.developer?.id) && (
+              <option value={task.developer.id}>{task.developer.name}</option>
+            )}
+            {assignable.map((dev) => (
               <option key={dev.id} value={dev.id}>
                 {dev.name}
               </option>
