@@ -137,37 +137,6 @@ docker run -d --name taskapp-test-db -e POSTGRES_PASSWORD=postgres -e POSTGRES_D
 
 Every step is plain code except step 6, the only place an LLM is called, and only for tasks without skills. Its answer is checked by code in step 7 before anything is saved, and the business rules in step 8 never depend on the AI.
 
-### Architecture
-
-```mermaid
-flowchart LR
-    user(["Reviewer's browser"])
-
-    subgraph compose["docker compose"]
-        direction LR
-        subgraph fe["frontend container :3000"]
-            nginx["nginx<br/>serves the React SPA<br/>proxies /api"]
-        end
-        subgraph be["backend container :8000"]
-            api["Express API<br/>zod validation<br/>business rules<br/>pino logs"]
-        end
-        subgraph dbc["db container"]
-            pg[("PostgreSQL<br/>tasks, skills,<br/>developers")]
-        end
-    end
-
-    groq["Groq API<br/>openai/gpt-oss-20b"]
-
-    user -- "pages and /api calls" --> nginx
-    nginx -- "/api/*" --> api
-    api -- "parameterised SQL" --> pg
-    api -- "titles without skills<br/>(one batched call)" --> groq
-```
-
-Start order is enforced with health checks: the database must be ready before the backend starts, and the backend must answer `/api/health` before the frontend starts. The Groq key lives only in the backend container's environment and is never sent to the browser.
-
-Because nginx serves the frontend and forwards `/api`, the browser only ever talks to one origin, so no CORS setup is needed. In development, Vite's dev server does the same forwarding. nginx also tells the browser never to reuse an old copy of `index.html`, while the built JS and CSS files (which have a hash in their names) are cached for good; so after a rebuild the first reload already gets the new version, and a missing asset is a plain 404 rather than a blank page.
-
 ### Database schema
 
 ```mermaid
