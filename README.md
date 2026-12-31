@@ -13,7 +13,7 @@ A full-stack app for creating tasks (with nested subtasks), assigning them to de
 | Database  | PostgreSQL 17                                                   |
 | LLM       | `openai/gpt-oss-20b` on the Groq API (strict structured output) |
 | Runs with | Docker Compose                                                  |
-| Quality   | 136 automated tests, lint, format and type checks in CI         |
+| Quality   | 137 automated tests, lint, format and type checks in CI         |
 
 ## Contents
 
@@ -66,7 +66,7 @@ The backend creates the tables and seeds the developers and skills on start-up, 
 | 6. Containers   | Whole solution runs with `docker compose`                                         | `docker-compose.yml`, multi-stage `Dockerfile`s, health checks                                             |
 | 7. Deliverables | Public repo with a README on setup, system design, API and libraries              | This README: [system design](#system-design), [API](#api), [libraries](#libraries-and-why)                 |
 
-Beyond the brief: editing and deleting tasks, a board view with drag and drop, search and filters, dark mode, structured logging, rate limiting, CI, and 136 tests.
+Beyond the brief: editing and deleting tasks, a board view with drag and drop, search and filters, dark mode, structured logging, rate limiting, CI, and 137 tests.
 
 ## Configuration
 
@@ -95,40 +95,37 @@ Without `GROQ_API_KEY` the app still works: tasks created without skills are sav
 
 ## Running without Docker (for development)
 
-Needs Node.js 22+ and a local PostgreSQL.
+Needs Node.js 24 (the version Docker and CI use; `.nvmrc` pins it, so `nvm use` picks it) and a local PostgreSQL. Run each part in its own terminal, from the repository root.
 
 ```bash
 # 1. Database
 createdb taskapp
 
-# 2. Backend (http://localhost:8000)
-cd backend
-npm install
-GROQ_API_KEY=your-key npm run dev
+# 2. Backend (http://localhost:8000). The default database address is
+#    postgres://postgres:postgres@localhost:5432/taskapp; if your PostgreSQL has no "postgres"
+#    user (common with Homebrew), set DATABASE_URL, e.g. postgres://$USER@localhost:5432/taskapp
+cd backend && npm install && GROQ_API_KEY=your-key npm run dev
 
-# 3. Frontend (http://localhost:3000, proxies /api to the backend)
-cd frontend
-npm install
-npm run dev
+# 3. Frontend (http://localhost:3000, proxies /api to the backend), in a second terminal
+cd frontend && npm install && npm run dev
 ```
 
 ## Tests
+
+Run from the repository root. Each block can be pasted as a whole.
 
 ```bash
 # Backend: needs a PostgreSQL test database (the tests drop and recreate the tables in it).
 # With Docker, a throwaway one on port 5432:
 docker run -d --name taskapp-test-db -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=taskapp_test -p 5432:5432 postgres:17-alpine
-# or, with a local PostgreSQL: createdb taskapp_test
-cd backend && npm install && npm test   # or set TEST_DATABASE_URL to point elsewhere
-
-# Both: lint, format check and type check (the same checks CI runs)
-npm run lint && npm run format:check && npm run typecheck
+# or, with a local PostgreSQL: createdb taskapp_test (and set TEST_DATABASE_URL if needed)
+(cd backend && npm install && npm run lint && npm run format:check && npm run typecheck && npm test)
 
 # Frontend: no backend needed (fetch is faked)
-cd frontend && npm install && npm test
+(cd frontend && npm install && npm run lint && npm run format:check && npm test && npm run build)
 ```
 
-**136 tests in total**, all run in CI on every push with lint, format and type checks. They cover every route against a real PostgreSQL, the business rules under simultaneous requests, LLM failures and guardrails, and what a user sees and does in the UI. The full breakdown is in [docs/testing.md](docs/testing.md).
+**137 tests in total**, all run in CI on every push with lint, format and type checks. They cover every route against a real PostgreSQL, the business rules under simultaneous requests, LLM failures and guardrails, and what a user sees and does in the UI. The full breakdown is in [docs/testing.md](docs/testing.md).
 
 ---
 
@@ -248,6 +245,7 @@ How it works:
 - The call happens **before** the database transaction opens, so a slow LLM never holds a database connection.
 - **If the LLM fails** (no key, network error, rate limit) while **creating**, the tasks are still created, without skills, and the error is logged. Creating a task matters more than auto-tagging it. The user is told straight away, the tasks are marked **Needs skills**, and they can't be assigned until their skills are picked, so an outage never turns into "anyone can take it".
 - **If the LLM fails during an edit** of a task that has no skills yet (for example fixing a typo), the edit is saved and the task stays **Needs skills**, so the AI being down never blocks a title fix.
+- **If the LLM answers with no skills during an edit** of a task that has skills, the edit is refused with `422` and the old skills are kept, so a vague new title never wipes them.
 - **If the LLM fails during an edit** that cleared existing skills, the edit is refused with `503` (`The required skills could not be identified automatically right now. Please select the skills manually or try again later.`) and the task keeps its old skills. Otherwise an outage would silently wipe a task's skills, and anyone could then be assigned to it. The trade-off is that without an API key a task's skills can be changed but not cleared completely.
 - The classifier is passed into `createApp()`, so tests use a fake one and another provider could be swapped in by writing one function.
 
@@ -397,6 +395,7 @@ No CSS framework is used; the styling is one small CSS file.
 - Developers and skills are fixed seed data (the brief only asks to read them).
 - A task with no required skills means its skills aren't known yet (for example the LLM failed), not that anyone qualifies, so it can't be assigned until they are picked.
 - Titles must contain at least one visible character; titles made only of spaces or invisible characters are refused.
+- The skill rule and the Done rule are enforced in the backend, inside the transaction that makes the change and under row locks, not by database triggers. Both rules span several tables (developers, skills, tasks and subtasks), and keeping them in one place in TypeScript makes them easier to read, test and return clear error messages from. A trigger would be the alternative if other systems wrote to the database directly.
 - "All its subtasks" means every subtask at every depth, not only direct children.
 - Tasks can be edited (title and skills) and deleted. Deleting a task deletes its subtasks too, after a confirmation step in the UI.
 - Skills chosen by the user are never changed by the LLM; the LLM only fills in tasks with none.

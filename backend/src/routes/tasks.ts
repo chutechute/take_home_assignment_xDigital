@@ -451,6 +451,14 @@ export function tasksRouter(db: Db, classify: SkillClassifier | undefined): Rout
         req.log,
         rows[0].skillCount > 0 ? "refuse" : "save-without-skills",
       );
+      // The AI answered but found no skills: replacing a task's skills with none would lose
+      // them, so the edit is refused and the user picks them instead.
+      if (rows[0].skillCount > 0 && picked.skillIds.length === 0) {
+        throw new HttpError(
+          422,
+          "The required skills could not be identified from this title. Please select the skills manually.",
+        );
+      }
       skillIds = picked.skillIds;
       skillsByAi = picked.skillsByAi;
     }

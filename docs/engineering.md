@@ -14,7 +14,7 @@ Each item below can be seen in the code.
 - **Observability:** structured logs with request ids (see [Logging](#logging) below).
 - **Concurrency safety:** business rules are checked inside the transaction after row locks, so simultaneous requests can't break them (tested).
 - **Resilience:** LLM timeout and fallback, database health checks in Docker Compose, the frontend waits for a healthy backend, and graceful shutdown on `SIGTERM`.
-- **Automated tests:** 80 backend and 56 frontend tests (integration, unit and component).
+- **Automated tests:** 81 backend and 56 frontend tests (integration, unit and component).
 - **Code quality tooling:** oxlint for linting, Prettier for formatting (`.editorconfig` too), and `tsc` for type checks, with `npm run lint`, `format:check` and `typecheck` scripts.
 - **Continuous integration:** `.github/workflows/ci.yml` runs lint, format check, type check and tests (with a PostgreSQL service) on every push and pull request.
 - **Small, reproducible containers:** multi-stage Docker builds, `npm ci` from lock files, dependency install cached before the code is copied.

@@ -4,11 +4,11 @@
 
 How to run them is in the [README](../README.md#tests).
 
-**136 tests in total.** Every one runs in CI on each push, together with lint, format check and type check.
+**137 tests in total.** Every one runs in CI on each push, together with lint, format check and type check.
 
 | Suite                             | Tests | What it proves                                                                                 |
 | --------------------------------- | ----: | ---------------------------------------------------------------------------------------------- |
-| `backend/tests/api.test.ts`       |    69 | Every route through real HTTP calls against a real PostgreSQL, with a fake LLM. Grouped below. |
+| `backend/tests/api.test.ts`       |    70 | Every route through real HTTP calls against a real PostgreSQL, with a fake LLM. Grouped below. |
 | `backend/tests/llm.test.ts`       |     6 | The Groq request (prompt, strict schema, timeout) and parsing its answer, with `fetch` mocked. |
 | `backend/tests/logger.test.ts`    |     2 | The API key never reaches the logs; request ids are returned.                                  |
 | `backend/tests/tree.test.ts`      |     3 | Flat rows become the right nested task tree.                                                   |

@@ -604,6 +604,18 @@ describe("more assignment and status rules", () => {
     expect(both.status).toBe(200);
   });
 
+  it("keeps a task's skills when the AI finds none for its new title", async () => {
+    const task = await createTask({ title: "Profile page", skillIds: [FRONTEND] });
+    // The fake LLM finds no skills in "Tidy up".
+    const res = await request(app).patch(`/api/tasks/${task.id}`).send({ title: "Tidy up", skillIds: [] });
+    expect(res.status).toBe(422);
+    expect(res.body.error).toBe(
+      "The required skills could not be identified from this title. Please select the skills manually.",
+    );
+    const after = (await request(app).get(`/api/tasks/${task.id}`)).body;
+    expect(after).toMatchObject({ title: "Profile page", skills: [{ name: "Frontend" }] });
+  });
+
   it("saves a title fix on a task with no skills even when the LLM is down", async () => {
     const brokenLlm: SkillClassifier = async () => {
       throw new Error("down");
